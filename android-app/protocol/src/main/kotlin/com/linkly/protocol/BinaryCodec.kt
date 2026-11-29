@@ -1,0 +1,414 @@
+package com.linkly.protocol
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.atomic.AtomicInteger
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+
+object ProtocolConst {
+    const val MAGIC: Short = 0x5043
+    const val VERSION: Byte = 1
+    const val HEADER_BYTES = 16
+    const val GCM_TAG_BITS = 128
+    const val GCM_TAG_BYTES = 16
+    const val INPUT_RECORD_BYTES = 32
+    const val FILE_CHUNK_SIZE = 64_000
+    const val DIR_PHONE_TO_PC: Byte = 0
+    const val DIR_PC_TO_PHONE: Byte = 1
+}
+
+object MessageType {
+    const val INPUT: Byte = 1
+    const val KEY: Byte = 2
+    const val MOUSE: Byte = 3
+    const val TEXT: Byte = 4
+    const val RELEASE_ALL: Byte = 5
+    const val CONFIG: Byte = 6
+    const val PING: Byte = 7
+    const val PONG: Byte = 8
+    const val WEBCAM_FRAME: Byte = 10
+    const val FILE_META: Byte = 11
+    const val FILE_CHUNK: Byte = 12
+    const val FILE_ACK: Byte = 13
+}
+
+data class FileMetaInfo(
+    val transferId: Int,
+    val totalBytes: Long,
+    val chunkSize: Int,
+    val fileName: String,
+    val mimeType: String
+)
+
+data class FileChunkInfo(
+    val transferId: Int,
+    val chunkIndex: Int,
+    val data: ByteArray
+)
+
+data class FileAckInfo(
+    val transferId: Int,
+    val status: Byte,
+    val receivedBytes: Long
+)
+
+data class MediaFrame(
+    val streamId: Byte,
+    val codec: Byte,
+    val flags: Byte,
+    val width: Int,
+    val height: Int,
+    val frameSeq: Int,
+    val data: ByteArray
+)
+
+data class PacketHeader(
+    val magic: Short,
+    val version: Byte,
+    val type: Byte,
+    val flags: Short,
+    val seq: Int,
+    val timestampUs: Int,
+    val payloadLen: Short
+)
+
+data class OpenedFrame(val header: PacketHeader, val plaintext: ByteArray)
+
+data class InputRecord(
+    val timeUs: Long,
+    val x: Float,
+    val y: Float,
+    val pressure: Int,
+    val tiltX: Short,
+    val tiltY: Short,
+    val orientation: Short,
+    val buttons: Short,
+    val distance: Int,
+    val action: Byte,
+    val tool: Byte
+)
+
+object BinaryCodec {
+    fun writeHeader(
+        buf: ByteBuffer,
+        type: Byte,
+        flags: Short,
+        seq: Int,
+        timestampUs: Int,
+        payloadLen: Short
+    ) {
+        buf.order(ByteOrder.LITTLE_ENDIAN)
+        buf.putShort(ProtocolConst.MAGIC)
+        buf.put(ProtocolConst.VERSION)
+        buf.put(type)
+        buf.putShort(flags)
+        buf.putInt(seq)
+        buf.putInt(timestampUs)
+        buf.putShort(payloadLen)
+    }
+
+    fun readHeader(bytes: ByteArray): PacketHeader {
+        val buf = ByteBuffer.wrap(bytes, 0, ProtocolConst.HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        return PacketHeader(
+            magic = buf.short,
+            version = buf.get(),
+            type = buf.get(),
+            flags = buf.short,
+            seq = buf.int,
+            timestampUs = buf.int,
+            payloadLen = buf.short
+        )
+    }
+
+    /** Errata #1: count u8 (1..32) + count x 32-byte records */
+    fun encodeInputBatch(records: List<InputRecord>): ByteArray {
+        require(records.size in 1..32) { "INPUT count must be 1..32" }
+        val buf = ByteBuffer.allocate(1 + records.size * ProtocolConst.INPUT_RECORD_BYTES)
+            .order(ByteOrder.LITTLE_ENDIAN)
+        buf.put(records.size.toByte())
+        for (r in records) {
+            buf.putLong(r.timeUs)
+            buf.putFloat(r.x)
+            buf.putFloat(r.y)
+            buf.putShort(r.pressure.coerceIn(0, 65535).toShort())
+            buf.putShort(r.tiltX)
+            buf.putShort(r.tiltY)
+            buf.putShort(r.orientation)
+            buf.putShort(r.buttons)
+            buf.putShort(r.distance.coerceIn(0, 65535).toShort())
+            buf.put(r.action)
+            buf.put(r.tool)
+            buf.putShort(0) // reserved u16
+        }
+        return buf.array()
+    }
+
+    /** Errata #1: KEY hidUsage u16, action u8 (0 up, 1 down), modifiers u8 */
+    fun encodeKey(hidUsage: Int, down: Boolean, modifiers: Int): ByteArray =
+        ByteBuffer.allocate(4).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(hidUsage.toShort())
+            put(if (down) 1 else 0)
+            put(modifiers.toByte())
+        }.array()
+
+    /** Errata #1: MOUSE dx/dy/wheelV/wheelH i16, buttons u8, reserved u8 */
+    fun encodeMouse(dx: Short, dy: Short, wheelV: Short, wheelH: Short, buttons: Int): ByteArray =
+        ByteBuffer.allocate(10).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(dx)
+            putShort(dy)
+            putShort(wheelV)
+            putShort(wheelH)
+            put((buttons and 0x1F).toByte())
+            put(0)
+        }.array()
+
+    /** Errata #1: TEXT backspaces u16, byteLen u16, UTF-8 bytes */
+    fun encodeText(backspaces: Int, utf8Text: String): ByteArray {
+        val raw = utf8Text.toByteArray(StandardCharsets.UTF_8)
+        return ByteBuffer.allocate(4 + raw.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(backspaces.toShort())
+            putShort(raw.size.toShort())
+            put(raw)
+        }.array()
+    }
+
+    /** Phase 5: 12-byte little-endian media header + encoded JPEG webcam frame bytes */
+    fun encodeMediaFrame(
+        streamId: Byte,
+        codec: Byte,
+        flags: Byte,
+        width: Int,
+        height: Int,
+        frameSeq: Int,
+        data: ByteArray
+    ): ByteArray = ByteBuffer.allocate(12 + data.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put(streamId)
+        put(codec)
+        put(flags)
+        put(0)
+        putShort(width.toShort())
+        putShort(height.toShort())
+        putInt(frameSeq)
+        put(data)
+    }.array()
+
+    fun decodeMediaFrame(payload: ByteArray): MediaFrame? {
+        if (payload.size < 12) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val streamId = buf.get()
+        val codec = buf.get()
+        val flags = buf.get()
+        buf.get() // reserved
+        val width = buf.short.toInt() and 0xFFFF
+        val height = buf.short.toInt() and 0xFFFF
+        val frameSeq = buf.int
+        val data = ByteArray(payload.size - 12)
+        buf.get(data)
+        return MediaFrame(streamId, codec, flags, width, height, frameSeq, data)
+    }
+
+    /** Bidirectional File Share: FILE_META matching Windows WireCodec.EncodeFileMeta byte-for-byte */
+    fun encodeFileMeta(
+        transferId: Int,
+        totalBytes: Long,
+        chunkSize: Int,
+        fileName: String,
+        mimeType: String
+    ): ByteArray {
+        val nameBytes = fileName.toByteArray(StandardCharsets.UTF_8)
+        val mimeBytes = mimeType.toByteArray(StandardCharsets.UTF_8)
+        return ByteBuffer.allocate(4 + 8 + 4 + 2 + nameBytes.size + 2 + mimeBytes.size)
+            .order(ByteOrder.LITTLE_ENDIAN)
+            .apply {
+                putInt(transferId)
+                putLong(totalBytes)
+                putInt(chunkSize)
+                putShort(nameBytes.size.toShort())
+                put(nameBytes)
+                putShort(mimeBytes.size.toShort())
+                put(mimeBytes)
+            }.array()
+    }
+
+    fun decodeFileMeta(payload: ByteArray): FileMetaInfo? {
+        if (payload.size < 20) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val transferId = buf.int
+        val totalBytes = buf.long
+        val chunkSize = buf.int
+        val nameLen = buf.short.toInt() and 0xFFFF
+        if (buf.remaining() < nameLen + 2) return null
+        val nameBytes = ByteArray(nameLen)
+        buf.get(nameBytes)
+        val mimeLen = buf.short.toInt() and 0xFFFF
+        if (buf.remaining() < mimeLen) return null
+        val mimeBytes = ByteArray(mimeLen)
+        buf.get(mimeBytes)
+        return FileMetaInfo(
+            transferId = transferId,
+            totalBytes = totalBytes,
+            chunkSize = chunkSize,
+            fileName = String(nameBytes, StandardCharsets.UTF_8),
+            mimeType = String(mimeBytes, StandardCharsets.UTF_8)
+        )
+    }
+
+    fun encodeFileChunk(transferId: Int, chunkIndex: Int, data: ByteArray, count: Int = data.size): ByteArray =
+        ByteBuffer.allocate(8 + count).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(transferId)
+            putInt(chunkIndex)
+            put(data, 0, count)
+        }.array()
+
+    fun decodeFileChunk(payload: ByteArray): FileChunkInfo? {
+        if (payload.size < 8) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val transferId = buf.int
+        val chunkIndex = buf.int
+        val data = ByteArray(payload.size - 8)
+        buf.get(data)
+        return FileChunkInfo(transferId, chunkIndex, data)
+    }
+
+    fun encodeFileAck(transferId: Int, status: Byte, receivedBytes: Long): ByteArray =
+        ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(transferId)
+            put(status)
+            putLong(receivedBytes)
+        }.array()
+
+    fun decodeFileAck(payload: ByteArray): FileAckInfo? {
+        if (payload.size < 13) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val transferId = buf.int
+        val status = buf.get()
+        val receivedBytes = buf.long
+        return FileAckInfo(transferId, status, receivedBytes)
+    }
+
+    /** Errata #2: 12-byte GCM nonce = salt(4) | direction(1) | zero(3) | seq(4 LE) */
+    fun buildNonce(salt: ByteArray, direction: Byte, seq: Int, out12: ByteArray) {
+        require(salt.size == 4 && out12.size == 12)
+        System.arraycopy(salt, 0, out12, 0, 4)
+        out12[4] = direction
+        out12[5] = 0
+        out12[6] = 0
+        out12[7] = 0
+        out12[8] = (seq and 0xFF).toByte()
+        out12[9] = ((seq ushr 8) and 0xFF).toByte()
+        out12[10] = ((seq ushr 16) and 0xFF).toByte()
+        out12[11] = ((seq ushr 24) and 0xFF).toByte()
+    }
+
+    fun sealAesGcm(
+        key16: ByteArray,
+        salt4: ByteArray,
+        direction: Byte,
+        seq: Int,
+        header16: ByteArray,
+        plaintext: ByteArray
+    ): ByteArray {
+        val nonce = ByteArray(12)
+        buildNonce(salt4, direction, seq, nonce)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key16, "AES"), GCMParameterSpec(ProtocolConst.GCM_TAG_BITS, nonce))
+        cipher.updateAAD(header16)
+        val ctAndTag = cipher.doFinal(plaintext)
+        return ByteArray(header16.size + ctAndTag.size).also { out ->
+            System.arraycopy(header16, 0, out, 0, header16.size)
+            System.arraycopy(ctAndTag, 0, out, header16.size, ctAndTag.size)
+        }
+    }
+
+    fun openAesGcm(
+        key16: ByteArray,
+        salt4: ByteArray,
+        direction: Byte,
+        wire: ByteArray
+    ): OpenedFrame {
+        require(wire.size >= ProtocolConst.HEADER_BYTES + ProtocolConst.GCM_TAG_BYTES)
+        val header = readHeader(wire)
+        require(header.magic == ProtocolConst.MAGIC && header.version == ProtocolConst.VERSION)
+        val nonce = ByteArray(12)
+        buildNonce(salt4, direction, header.seq, nonce)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, SecretKeySpec(key16, "AES"), GCMParameterSpec(ProtocolConst.GCM_TAG_BITS, nonce))
+        cipher.updateAAD(wire, 0, ProtocolConst.HEADER_BYTES)
+        val plaintext = cipher.doFinal(wire, ProtocolConst.HEADER_BYTES, wire.size - ProtocolConst.HEADER_BYTES)
+        return OpenedFrame(header, plaintext)
+    }
+}
+
+class ReplayWindow {
+    private var initialized = false
+    private var highest: Long = 0
+    private var bitmap: Long = 0
+
+    fun accept(seqUnsigned: Long): Boolean {
+        if (!initialized) {
+            initialized = true
+            highest = seqUnsigned
+            bitmap = 1L
+            return true
+        }
+        if (seqUnsigned > highest) {
+            val shift = seqUnsigned - highest
+            bitmap = if (shift >= 64) 1L else (bitmap shl shift.toInt()) or 1L
+            highest = seqUnsigned
+            return true
+        }
+        val delta = highest - seqUnsigned
+        if (delta >= 64) return false
+        val mask = 1L shl delta.toInt()
+        if ((bitmap and mask) != 0L) return false
+        bitmap = bitmap or mask
+        return true
+    }
+}
+
+/** Errata #4: Wrap-safe signed 32-bit microsecond delta across ~71.58-minute rollover. */
+object ClockSyncMath {
+    fun diffUs(later: Int, earlier: Int): Int = later - earlier
+
+    fun computeRttUs(t1: Int, t2: Int, t3: Int, t4: Int): Int {
+        val total = diffUs(t4, t1)
+        val remote = diffUs(t3, t2)
+        return (total - remote).coerceAtLeast(0)
+    }
+
+    fun computeOffsetUs(t1: Int, t2: Int, t3: Int, t4: Int): Int {
+        val leg1 = diffUs(t2, t1).toLong()
+        val leg2 = diffUs(t3, t4).toLong()
+        return ((leg1 + leg2) / 2L).toInt()
+    }
+}
+
+class SpscRingBuffer(capacityPowerOfTwo: Int, val slotSize: Int) {
+    private val mask = capacityPowerOfTwo - 1
+    private val slots = Array(capacityPowerOfTwo) { ByteArray(slotSize) }
+    private val lengths = IntArray(capacityPowerOfTwo)
+    private val head = AtomicInteger(0)
+    private val tail = AtomicInteger(0)
+
+    fun offer(src: ByteArray, len: Int): Boolean {
+        val t = tail.get()
+        val next = (t + 1) and mask
+        if (next == head.get()) return false
+        System.arraycopy(src, 0, slots[t], 0, len)
+        lengths[t] = len
+        tail.lazySet(next)
+        return true
+    }
+
+    fun poll(dst: ByteArray): Int {
+        val h = head.get()
+        if (h == tail.get()) return 0
+        val len = lengths[h]
+        System.arraycopy(slots[h], 0, dst, 0, len)
+        head.lazySet((h + 1) and mask)
+        return len
+    }
+}

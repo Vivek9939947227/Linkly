@@ -1,0 +1,510 @@
+package com.linkly.app.ui.home
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.Draw
+import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.Usb
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.linkly.app.net.LatencySnapshot
+import com.linkly.app.net.LinklyTransportManager
+import com.linkly.app.net.TransportMode
+import com.linkly.app.ui.files.FileShareScreen
+import com.linkly.app.ui.glass.BlurPreference
+import com.linkly.app.ui.glass.GlassCapabilities
+import com.linkly.app.ui.glass.GlassCard
+import com.linkly.app.ui.hud.LatencyHudOverlay
+import com.linkly.app.ui.keyboard.KeyboardScreen
+import com.linkly.app.ui.pairing.PairingSheet
+import com.linkly.app.ui.pen.PenTabletScreen
+import com.linkly.app.ui.theme.LinklyPalette
+import com.linkly.app.ui.trackpad.TrackpadScreen
+import com.linkly.app.ui.webcam.WebcamScreen
+
+enum class LinklyRoute(val title: String, val subtitle: String, val icon: ImageVector) {
+    PEN("Pen Tablet", "Full-screen low-latency ink", Icons.Rounded.Draw),
+    KEYBOARD("Keyboard", "Full-screen PC & Gboard sync", Icons.Rounded.Keyboard),
+    MOUSE("Mouse / Trackpad", "Full-screen multi-touch", Icons.Rounded.Mouse),
+    FILES("File Share", "Phone ↔ PC fast transfer", Icons.Rounded.UploadFile),
+    WEBCAM("Webcam", "CameraX virtual feed", Icons.Rounded.CameraAlt),
+    SETTINGS("Settings", "Glass, transport & HUD", Icons.Rounded.Settings)
+}
+
+@Composable
+fun LinklyAppRoot(transportManager: LinklyTransportManager) {
+    val context = LocalContext.current
+    val transportState by transportManager.state.collectAsState()
+    var activeRoute by remember { mutableStateOf<LinklyRoute?>(null) }
+    var showPairingSheet by remember { mutableStateOf(false) }
+    var blurPref by remember { mutableStateOf(BlurPreference.AUTO) }
+    var showLatencyHud by remember { mutableStateOf(true) }
+
+    val isMediaOrCanvas = activeRoute == LinklyRoute.PEN ||
+        activeRoute == LinklyRoute.WEBCAM
+    val policy = remember(blurPref, isMediaOrCanvas) {
+        GlassCapabilities.evaluate(context, blurPref, isMediaOrCanvas)
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFF13254A),
+                        Color(0xFF0A1121),
+                        LinklyPalette.ObsidianBg
+                    ),
+                    radius = 1200f
+                )
+            )
+    ) {
+        if (activeRoute == null) {
+            LinklyHomeContent(
+                transportLabel = transportState.statusLabel,
+                isWifi = transportState.mode == TransportMode.WIFI_UDP,
+                isConnected = transportState.connected,
+                latency = transportState.latency,
+                showLatencyHud = showLatencyHud,
+                blurEnabled = policy.blurEnabled,
+                onSelectRoute = { activeRoute = it },
+                onOpenPairSheet = { showPairingSheet = true }
+            )
+        } else if (activeRoute == LinklyRoute.PEN) {
+            PenTabletScreen(
+                transportManager = transportManager,
+                onSwitchRoute = { next ->
+                    transportManager.sendReleaseAll()
+                    activeRoute = next
+                },
+                onBack = { activeRoute = null }
+            )
+        } else if (activeRoute == LinklyRoute.MOUSE) {
+            TrackpadScreen(
+                transportManager = transportManager,
+                showLatencyHud = showLatencyHud,
+                latency = transportState.latency,
+                onSwitchRoute = { next ->
+                    transportManager.sendReleaseAll()
+                    activeRoute = next
+                },
+                onBack = { activeRoute = null }
+            )
+        } else if (activeRoute == LinklyRoute.KEYBOARD) {
+            KeyboardScreen(
+                transportManager = transportManager,
+                showLatencyHud = showLatencyHud,
+                latency = transportState.latency,
+                onSwitchRoute = { next ->
+                    transportManager.sendReleaseAll()
+                    activeRoute = next
+                },
+                onBack = { activeRoute = null }
+            )
+        } else if (activeRoute == LinklyRoute.FILES) {
+            FileShareScreen(
+                transportManager = transportManager,
+                showLatencyHud = showLatencyHud,
+                latency = transportState.latency,
+                onBack = { activeRoute = null }
+            )
+        } else if (activeRoute == LinklyRoute.WEBCAM) {
+            WebcamScreen(
+                transportManager = transportManager,
+                showLatencyHud = showLatencyHud,
+                latency = transportState.latency,
+                onBack = { activeRoute = null }
+            )
+        } else {
+            FeatureShellScreen(
+                route = activeRoute!!,
+                blurPref = blurPref,
+                showLatencyHud = showLatencyHud,
+                policyReason = policy.reason,
+                latency = transportState.latency,
+                onToggleBlur = { enabled ->
+                    blurPref = if (enabled) BlurPreference.AUTO else BlurPreference.OFF
+                },
+                onToggleHud = { showLatencyHud = it },
+                onSendPing = { transportManager.sendPingNow() },
+                onBack = { activeRoute = null }
+            )
+        }
+
+        if (showPairingSheet) {
+            PairingSheet(
+                currentStatus = transportState.statusLabel,
+                savedPairingUri = transportManager.getSavedPairingUri(),
+                onConnectUsb = { transportManager.connectUsbAdbReverse() },
+                onConnectWifi = { info ->
+                    transportManager.connectWifi(info.host, info.port, info.fingerprintSha256, info.pcName)
+                },
+                onDismiss = { showPairingSheet = false }
+            )
+        }
+    }
+}
+
+@Composable
+private fun LinklyHomeContent(
+    transportLabel: String,
+    isWifi: Boolean,
+    isConnected: Boolean,
+    latency: LatencySnapshot,
+    showLatencyHud: Boolean,
+    blurEnabled: Boolean,
+    onSelectRoute: (LinklyRoute) -> Unit,
+    onOpenPairSheet: () -> Unit
+) {
+    val gridState = rememberLazyGridState()
+    val collapsed by remember {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 72
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            state = gridState,
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = 68.dp,
+                bottom = 112.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            modifier = Modifier.fillMaxSize().statusBarsPadding()
+        ) {
+            item(span = { GridItemSpan(2) }) {
+                Column(modifier = Modifier.padding(bottom = 8.dp)) {
+                    Text(
+                        text = "Linkly",
+                        style = MaterialTheme.typography.displaySmall,
+                        color = LinklyPalette.TextPrimary
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    GlassCard(
+                        blurEnabled = blurEnabled,
+                        cornerRadius = 999.dp,
+                        onClick = onOpenPairSheet
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .background(
+                                        if (isConnected) LinklyPalette.ConnectedEmerald else Color(0xFFFBBF24),
+                                        CircleShape
+                                    )
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Icon(
+                                imageVector = if (isWifi) Icons.Rounded.Wifi else Icons.Rounded.Usb,
+                                contentDescription = null,
+                                tint = LinklyPalette.AccentCyan,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = transportLabel,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = LinklyPalette.TextPrimary
+                            )
+                        }
+                    }
+
+                    if (showLatencyHud) {
+                        Spacer(Modifier.height(12.dp))
+                        LatencyHudOverlay(snapshot = latency)
+                    }
+                }
+            }
+
+            items(LinklyRoute.entries) { tile ->
+                GlassCard(
+                    blurEnabled = blurEnabled,
+                    cornerRadius = 24.dp,
+                    onClick = { onSelectRoute(tile) },
+                    modifier = Modifier.height(148.dp)
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(16.dp)
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .background(Color(0x283B82F6), RoundedCornerShape(14.dp))
+                        ) {
+                            Icon(
+                                imageVector = tile.icon,
+                                contentDescription = tile.title,
+                                tint = Color(0xFF93C5FD),
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+
+                        Column {
+                            Text(
+                                text = tile.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LinklyPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(3.dp))
+                            Text(
+                                text = tile.subtitle,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontSize = 12.sp,
+                                color = LinklyPalette.TextSecondary,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AnimatedVisibility(
+            visible = collapsed,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            Surface(
+                color = Color(0xDC0A1121),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .statusBarsPadding()
+                        .height(54.dp)
+                        .padding(horizontal = 20.dp)
+                ) {
+                    Text(
+                        text = "Linkly",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = LinklyPalette.TextPrimary
+                    )
+                    Text(
+                        text = transportLabel,
+                        fontSize = 12.sp,
+                        color = LinklyPalette.ConnectedEmerald
+                    )
+                }
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(Color.Transparent, Color(0xF0070B14))
+                    )
+                )
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            Button(
+                onClick = onOpenPairSheet,
+                shape = RoundedCornerShape(18.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = LinklyPalette.AccentBlue,
+                    contentColor = Color.White
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.QrCodeScanner,
+                    contentDescription = null,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "Pair PC",
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FeatureShellScreen(
+    route: LinklyRoute,
+    blurPref: BlurPreference,
+    showLatencyHud: Boolean,
+    policyReason: String,
+    latency: LatencySnapshot,
+    onToggleBlur: (Boolean) -> Unit,
+    onToggleHud: (Boolean) -> Unit,
+    onSendPing: () -> Unit,
+    onBack: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(20.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = LinklyPalette.TextPrimary
+                )
+            }
+            Spacer(Modifier.width(6.dp))
+            Text(
+                text = route.title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = LinklyPalette.TextPrimary
+            )
+        }
+
+        if (showLatencyHud) {
+            Spacer(Modifier.height(10.dp))
+            LatencyHudOverlay(snapshot = latency)
+        }
+
+        Spacer(Modifier.height(16.dp))
+
+        GlassCard(
+            blurEnabled = route == LinklyRoute.SETTINGS && blurPref != BlurPreference.OFF,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(20.dp)) {
+                Text(
+                    text = route.subtitle,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = LinklyPalette.TextPrimary
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    text = "Glass Policy: $policyReason",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = LinklyPalette.TextSecondary
+                )
+
+                if (route == LinklyRoute.SETTINGS) {
+                    Spacer(Modifier.height(16.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Enable Frosted Glass (API 31+)",
+                            color = LinklyPalette.TextPrimary,
+                            fontSize = 14.sp
+                        )
+                        Switch(
+                            checked = blurPref != BlurPreference.OFF,
+                            onCheckedChange = onToggleBlur
+                        )
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Show Pipeline Latency HUD",
+                            color = LinklyPalette.TextPrimary,
+                            fontSize = 14.sp
+                        )
+                        Switch(
+                            checked = showLatencyHud,
+                            onCheckedChange = onToggleHud
+                        )
+                    }
+                    Spacer(Modifier.height(14.dp))
+                    Button(
+                        onClick = onSendPing,
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Send Encrypted PING Probe", color = Color.White)
+                    }
+                }
+            }
+        }
+    }
+}

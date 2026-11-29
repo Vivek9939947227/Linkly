@@ -1,0 +1,127 @@
+using System;
+using System.Security.Cryptography;
+using LinklyAgent.Input;
+using LinklyAgent.Protocol;
+using Xunit;
+
+namespace LinklyAgent.Tests;
+
+public sealed class WireCodecTests
+{
+    [Fact]
+    public void U32TimestampWrapAroundComputesExactRttAndOffset()
+    {
+        uint t1 = 0xFFFF_FE00;
+        uint t4 = 0x0000_0200; // +1024 us across 71.58-minute rollover
+        uint t2 = unchecked(t1 + 400u + 5000u);
+        uint t3 = unchecked(t2 + 224u);
+
+        Assert.Equal(800, WireCodec.ComputeRttUs(t1, t2, t3, t4));
+        Assert.Equal(5000, WireCodec.ComputeOffsetUs(t1, t2, t3, t4));
+    }
+
+    [Fact]
+    public void AesGcmRejectsTamperedHeaderAad()
+    {
+        byte[] key = RandomNumberGenerator.GetBytes(16);
+        byte[] salt = RandomNumberGenerator.GetBytes(4);
+        byte[] payload = WireCodec.EncodeKey(0x04, true, 0x02);
+        var header = new PacketHeader(WireCodec.Magic, WireCodec.Version, MessageType.Key, 0x0001, 7, 1000, (ushort)payload.Length);
+
+        byte[] wire = WireCodec.SealFrame(key, salt, WireCodec.DirPhoneToPc, header, payload);
+        wire[10] ^= 0x01; // Tamper timestampUs byte inside 16-byte header AAD
+
+        Assert.Throws<AuthenticationTagMismatchException>(() =>
+            WireCodec.OpenFrame(key, salt, WireCodec.DirPhoneToPc, wire));
+    }
+
+    [Fact]
+    public void ReplayWindowBlocksDuplicatesAndOldSeq()
+    {
+        var window = new ReplayWindow();
+        Assert.True(window.Accept(10));
+        Assert.False(window.Accept(10));
+        Assert.True(window.Accept(80));
+        Assert.False(window.Accept(10));
+        Assert.True(window.Accept(79));
+    }
+
+    [Fact]
+    public void Errata1PayloadEncodersMatchExactLengths()
+    {
+        Assert.Equal(33, WireCodec.EncodeSinglePenInput(1000, 0.5f, 0.5f, 32000, 0, 0, 2).Length);
+        Assert.Equal(4, WireCodec.EncodeKey(0x04, true, 0).Length);
+        Assert.Equal(10, WireCodec.EncodeMouse(5, -5, 1, 0, 1).Length);
+        Assert.Equal(6, WireCodec.EncodeText(1, "Ok").Length);
+    }
+
+    [Fact]
+    public void PenInputRecordMatchesErrata1FieldOffsets()
+    {
+        byte[] single = WireCodec.EncodeSinglePenInput(50_000UL, 0.75f, 0.25f, 49152, 1500, -1200, 2, 1);
+        Assert.Equal(33, single.Length);
+        Assert.Equal(1, single[0]); // batch count
+        Assert.Equal(2, single[1 + 28]); // action = move
+        Assert.Equal(1, single[1 + 29]); // tool = eraser
+    }
+
+    [Fact]
+    public void HidKeyMapResolvesStandardFunctionAndExtendedNavigationKeys()
+    {
+        Assert.True(LinklyAgent.Input.HidKeyMap.TryResolve(0x04, out ushort vkA, out bool extA));
+        Assert.Equal((ushort)0x41, vkA);
+        Assert.False(extA);
+
+        Assert.True(LinklyAgent.Input.HidKeyMap.TryResolve(0x45, out ushort vkF12, out bool extF12));
+        Assert.Equal((ushort)0x7B, vkF12);
+        Assert.False(extF12);
+
+        Assert.True(LinklyAgent.Input.HidKeyMap.TryResolve(0x4F, out ushort vkRight, out bool extRight));
+        Assert.Equal((ushort)0x27, vkRight);
+        Assert.True(extRight);
+    }
+
+    [Fact]
+    public void Utf8EmojiTextEncodesExactByteLength()
+    {
+        byte[] frame = WireCodec.EncodeText(1, "Hi 🚀");
+        Assert.Equal(4 + 3 + 4, frame.Length);
+    }
+
+    [Fact]
+    public void MediaFrameEnvelopeRoundTripsCleanly()
+    {
+        byte[] jpeg = new byte[] { 0xFF, 0xD8, 0xAA, 0xBB };
+        byte[] payload = WireCodec.EncodeMediaFrame(1, 0, 1, 1280, 720, 99, jpeg);
+        Assert.Equal(16, payload.Length);
+        Assert.True(WireCodec.TryDecodeMediaFrame(payload, out var hdr, out var decoded));
+        Assert.Equal((ushort)1280, hdr.Width);
+        Assert.Equal((ushort)720, hdr.Height);
+        Assert.Equal(99u, hdr.FrameSeq);
+        Assert.Equal(jpeg, decoded.ToArray());
+    }
+
+    [Fact]
+    public void FileTransferPacketsRoundTripCleanly()
+    {
+        byte[] metaRaw = WireCodec.EncodeFileMeta(42u, 128_000UL, (uint)WireCodec.FileChunkSize, "notes.pdf", "application/pdf");
+        Assert.True(WireCodec.TryDecodeFileMeta(metaRaw, out var meta));
+        Assert.Equal(42u, meta.TransferId);
+        Assert.Equal(128_000UL, meta.TotalBytes);
+        Assert.Equal("notes.pdf", meta.FileName);
+        Assert.Equal("application/pdf", meta.MimeType);
+
+        byte[] sample = new byte[] { 1, 2, 3, 4, 5 };
+        byte[] chunkRaw = WireCodec.EncodeFileChunk(42u, 3u, sample, sample.Length);
+        Assert.True(WireCodec.TryDecodeFileChunk(chunkRaw, out uint tid, out uint idx, out byte[] outBytes));
+        Assert.Equal(42u, tid);
+        Assert.Equal(3u, idx);
+        Assert.Equal(sample, outBytes);
+
+        byte[] ackRaw = WireCodec.EncodeFileAck(42u, 1, 128_000UL);
+        Assert.True(WireCodec.TryDecodeFileAck(ackRaw, out var ack));
+        Assert.Equal(42u, ack.TransferId);
+        Assert.Equal((byte)1, ack.Status);
+        Assert.Equal(128_000UL, ack.ReceivedBytes);
+    }
+}

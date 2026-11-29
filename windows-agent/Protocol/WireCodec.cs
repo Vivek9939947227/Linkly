@@ -1,0 +1,382 @@
+using System;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace LinklyAgent.Protocol;
+
+public enum MessageType : byte
+{
+    Input = 1,
+    Key = 2,
+    Mouse = 3,
+    Text = 4,
+    ReleaseAll = 5,
+    Config = 6,
+    Ping = 7,
+    Pong = 8,
+    WebcamFrame = 10,
+    FileMeta = 11,
+    FileChunk = 12,
+    FileAck = 13
+}
+
+public readonly record struct FileMetaInfo(
+    uint TransferId,
+    ulong TotalBytes,
+    uint ChunkSize,
+    string FileName,
+    string MimeType
+);
+
+public readonly record struct FileAckInfo(
+    uint TransferId,
+    byte Status,
+    ulong ReceivedBytes
+);
+
+public readonly record struct MediaFrameHeader(
+    byte StreamId,
+    byte Codec,
+    byte Flags,
+    ushort Width,
+    ushort Height,
+    uint FrameSeq
+);
+
+public readonly record struct PacketHeader(
+    ushort Magic,
+    byte Version,
+    MessageType Type,
+    ushort Flags,
+    uint Seq,
+    uint TimestampUs,
+    ushort PayloadLen
+);
+
+public static class WireCodec
+{
+    public const ushort Magic = 0x5043;
+    public const byte Version = 1;
+    public const int HeaderBytes = 16;
+    public const int TagBytes = 16;
+    public const int InputRecordBytes = 32;
+    public const int FileChunkSize = 64_000;
+    public const byte DirPhoneToPc = 0;
+    public const byte DirPcToPhone = 1;
+
+    public static void WriteHeader(Span<byte> dst, in PacketHeader h)
+    {
+        BinaryPrimitives.WriteUInt16LittleEndian(dst[0..2], h.Magic);
+        dst[2] = h.Version;
+        dst[3] = (byte)h.Type;
+        BinaryPrimitives.WriteUInt16LittleEndian(dst[4..6], h.Flags);
+        BinaryPrimitives.WriteUInt32LittleEndian(dst[6..10], h.Seq);
+        BinaryPrimitives.WriteUInt32LittleEndian(dst[10..14], h.TimestampUs);
+        BinaryPrimitives.WriteUInt16LittleEndian(dst[14..16], h.PayloadLen);
+    }
+
+    public static PacketHeader ReadHeader(ReadOnlySpan<byte> src) => new(
+        BinaryPrimitives.ReadUInt16LittleEndian(src[0..2]),
+        src[2],
+        (MessageType)src[3],
+        BinaryPrimitives.ReadUInt16LittleEndian(src[4..6]),
+        BinaryPrimitives.ReadUInt32LittleEndian(src[6..10]),
+        BinaryPrimitives.ReadUInt32LittleEndian(src[10..14]),
+        BinaryPrimitives.ReadUInt16LittleEndian(src[14..16])
+    );
+
+    public static byte[] EncodeKey(ushort hidUsage, bool down, byte modifiers)
+    {
+        var buf = new byte[4];
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(0, 2), hidUsage);
+        buf[2] = (byte)(down ? 1 : 0);
+        buf[3] = modifiers;
+        return buf;
+    }
+
+    public static byte[] EncodeMouse(short dx, short dy, short wheelV, short wheelH, byte buttons)
+    {
+        var buf = new byte[10];
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(0, 2), dx);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(2, 2), dy);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(4, 2), wheelV);
+        BinaryPrimitives.WriteInt16LittleEndian(buf.AsSpan(6, 2), wheelH);
+        buf[8] = (byte)(buttons & 0x1F);
+        buf[9] = 0;
+        return buf;
+    }
+
+    public static byte[] EncodeText(ushort backspaces, string text)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(text);
+        var buf = new byte[4 + utf8.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(0, 2), backspaces);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(2, 2), (ushort)utf8.Length);
+        utf8.CopyTo(buf, 4);
+        return buf;
+    }
+
+    public static byte[] EncodeSinglePenInput(
+        ulong timeUs,
+        float x,
+        float y,
+        ushort pressure,
+        short tiltX,
+        short tiltY,
+        byte action,
+        byte tool = 0)
+    {
+        var buf = new byte[1 + InputRecordBytes];
+        buf[0] = 1;
+        Span<byte> r = buf.AsSpan(1, InputRecordBytes);
+        BinaryPrimitives.WriteUInt64LittleEndian(r[0..8], timeUs);
+        BinaryPrimitives.WriteSingleLittleEndian(r[8..12], x);
+        BinaryPrimitives.WriteSingleLittleEndian(r[12..16], y);
+        BinaryPrimitives.WriteUInt16LittleEndian(r[16..18], pressure);
+        BinaryPrimitives.WriteInt16LittleEndian(r[18..20], tiltX);
+        BinaryPrimitives.WriteInt16LittleEndian(r[20..22], tiltY);
+        BinaryPrimitives.WriteInt16LittleEndian(r[22..24], 0); // orientation
+        BinaryPrimitives.WriteUInt16LittleEndian(r[24..26], action is 1 or 2 ? (ushort)0x04 : (ushort)0);
+        BinaryPrimitives.WriteUInt16LittleEndian(r[26..28], 0); // distance
+        r[28] = action;
+        r[29] = tool;
+        BinaryPrimitives.WriteUInt16LittleEndian(r[30..32], 0);
+        return buf;
+    }
+
+    public static byte[] EncodeMediaFrame(
+        byte streamId,
+        byte codec,
+        byte flags,
+        ushort width,
+        ushort height,
+        uint frameSeq,
+        ReadOnlySpan<byte> data)
+    {
+        var buf = new byte[12 + data.Length];
+        buf[0] = streamId;
+        buf[1] = codec;
+        buf[2] = flags;
+        buf[3] = 0;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), width);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6, 2), height);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(8, 4), frameSeq);
+        data.CopyTo(buf.AsSpan(12));
+        return buf;
+    }
+
+    public static bool TryDecodeMediaFrame(
+        ReadOnlySpan<byte> payload,
+        out MediaFrameHeader header,
+        out ReadOnlySpan<byte> data)
+    {
+        if (payload.Length < 12)
+        {
+            header = default;
+            data = default;
+            return false;
+        }
+        header = new MediaFrameHeader(
+            StreamId: payload[0],
+            Codec: payload[1],
+            Flags: payload[2],
+            Width: BinaryPrimitives.ReadUInt16LittleEndian(payload[4..6]),
+            Height: BinaryPrimitives.ReadUInt16LittleEndian(payload[6..8]),
+            FrameSeq: BinaryPrimitives.ReadUInt32LittleEndian(payload[8..12]));
+        data = payload[12..];
+        return true;
+    }
+
+    public static byte[] EncodeFileMeta(uint transferId, ulong totalBytes, uint chunkSize, string fileName, string mimeType)
+    {
+        byte[] nameBytes = Encoding.UTF8.GetBytes(fileName);
+        byte[] mimeBytes = Encoding.UTF8.GetBytes(mimeType);
+        var buf = new byte[4 + 8 + 4 + 2 + nameBytes.Length + 2 + mimeBytes.Length];
+        int o = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(o, 4), transferId); o += 4;
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(o, 8), totalBytes); o += 8;
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(o, 4), chunkSize); o += 4;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(o, 2), (ushort)nameBytes.Length); o += 2;
+        nameBytes.CopyTo(buf, o); o += nameBytes.Length;
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(o, 2), (ushort)mimeBytes.Length); o += 2;
+        mimeBytes.CopyTo(buf, o);
+        return buf;
+    }
+
+    public static bool TryDecodeFileMeta(ReadOnlySpan<byte> payload, out FileMetaInfo meta)
+    {
+        meta = default;
+        if (payload.Length < 20) return false;
+        int o = 0;
+        uint id = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(o, 4)); o += 4;
+        ulong total = BinaryPrimitives.ReadUInt64LittleEndian(payload.Slice(o, 8)); o += 8;
+        uint chunkSize = BinaryPrimitives.ReadUInt32LittleEndian(payload.Slice(o, 4)); o += 4;
+        ushort nameLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(o, 2)); o += 2;
+        if (payload.Length < o + nameLen + 2) return false;
+        string name = Encoding.UTF8.GetString(payload.Slice(o, nameLen)); o += nameLen;
+        ushort mimeLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(o, 2)); o += 2;
+        if (payload.Length < o + mimeLen) return false;
+        string mime = Encoding.UTF8.GetString(payload.Slice(o, mimeLen));
+        meta = new FileMetaInfo(id, total, chunkSize, name, mime);
+        return true;
+    }
+
+    public static byte[] EncodeFileChunk(uint transferId, uint chunkIndex, byte[] data, int count)
+    {
+        var buf = new byte[8 + count];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), transferId);
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(4, 4), chunkIndex);
+        Buffer.BlockCopy(data, 0, buf, 8, count);
+        return buf;
+    }
+
+    public static bool TryDecodeFileChunk(byte[] payload, out uint transferId, out uint chunkIndex, out byte[] chunkData)
+    {
+        if (payload.Length < 8)
+        {
+            transferId = 0;
+            chunkIndex = 0;
+            chunkData = Array.Empty<byte>();
+            return false;
+        }
+        transferId = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(0, 4));
+        chunkIndex = BinaryPrimitives.ReadUInt32LittleEndian(payload.AsSpan(4, 4));
+        chunkData = new byte[payload.Length - 8];
+        Buffer.BlockCopy(payload, 8, chunkData, 0, chunkData.Length);
+        return true;
+    }
+
+    public static byte[] EncodeFileAck(uint transferId, byte status, ulong receivedBytes)
+    {
+        var buf = new byte[13];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), transferId);
+        buf[4] = status;
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(5, 8), receivedBytes);
+        return buf;
+    }
+
+    public static bool TryDecodeFileAck(ReadOnlySpan<byte> payload, out FileAckInfo ack)
+    {
+        if (payload.Length < 13)
+        {
+            ack = default;
+            return false;
+        }
+        uint id = BinaryPrimitives.ReadUInt32LittleEndian(payload[0..4]);
+        byte status = payload[4];
+        ulong received = BinaryPrimitives.ReadUInt64LittleEndian(payload[5..13]);
+        ack = new FileAckInfo(id, status, received);
+        return true;
+    }
+
+    /// <summary>Errata #2: Nonce(12) = salt(4) | direction(1) | zero(3) | seq(4 LE).</summary>
+    public static void BuildNonce(ReadOnlySpan<byte> salt4, byte direction, uint seq, Span<byte> nonce12)
+    {
+        salt4[..4].CopyTo(nonce12[..4]);
+        nonce12[4] = direction;
+        nonce12[5] = 0;
+        nonce12[6] = 0;
+        nonce12[7] = 0;
+        BinaryPrimitives.WriteUInt32LittleEndian(nonce12[8..12], seq);
+    }
+
+    public static byte[] SealFrame(
+        ReadOnlySpan<byte> key16,
+        ReadOnlySpan<byte> salt4,
+        byte direction,
+        in PacketHeader header,
+        ReadOnlySpan<byte> plaintext)
+    {
+        var output = new byte[HeaderBytes + plaintext.Length + TagBytes];
+        WriteHeader(output.AsSpan(0, HeaderBytes), header);
+
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(salt4, direction, header.Seq, nonce);
+
+        using var aes = new AesGcm(key16, TagBytes);
+        aes.Encrypt(
+            nonce,
+            plaintext,
+            output.AsSpan(HeaderBytes, plaintext.Length),
+            output.AsSpan(HeaderBytes + plaintext.Length, TagBytes),
+            output.AsSpan(0, HeaderBytes));
+        return output;
+    }
+
+    public static (PacketHeader Header, byte[] Plaintext) OpenFrame(
+        ReadOnlySpan<byte> key16,
+        ReadOnlySpan<byte> salt4,
+        byte direction,
+        ReadOnlySpan<byte> wire)
+    {
+        if (wire.Length < HeaderBytes + TagBytes)
+            throw new ArgumentException("Frame shorter than header + GCM tag.");
+
+        var header = ReadHeader(wire[..HeaderBytes]);
+        if (header.Magic != Magic || header.Version != Version)
+            throw new InvalidOperationException("Invalid Linkly header magic or version.");
+
+        int ctLen = wire.Length - HeaderBytes - TagBytes;
+        var plaintext = new byte[ctLen];
+        Span<byte> nonce = stackalloc byte[12];
+        BuildNonce(salt4, direction, header.Seq, nonce);
+
+        using var aes = new AesGcm(key16, TagBytes);
+        aes.Decrypt(
+            nonce,
+            wire.Slice(HeaderBytes, ctLen),
+            wire.Slice(HeaderBytes + ctLen, TagBytes),
+            plaintext,
+            wire[..HeaderBytes]);
+        return (header, plaintext);
+    }
+
+    /// <summary>Errata #4: Wrap-safe signed u32 microsecond math (~71.58-minute rollover).</summary>
+    public static int DiffU32Us(uint later, uint earlier) => unchecked((int)(later - earlier));
+
+    public static int ComputeRttUs(uint t1, uint t2, uint t3, uint t4)
+    {
+        int total = DiffU32Us(t4, t1);
+        int remote = DiffU32Us(t3, t2);
+        return Math.Max(0, total - remote);
+    }
+
+    public static int ComputeOffsetUs(uint t1, uint t2, uint t3, uint t4)
+    {
+        long leg1 = DiffU32Us(t2, t1);
+        long leg2 = DiffU32Us(t3, t4);
+        return (int)((leg1 + leg2) / 2L);
+    }
+}
+
+public sealed class ReplayWindow
+{
+    private uint _highest;
+    private ulong _bitmap;
+    private bool _initialized;
+
+    public bool Accept(uint seq)
+    {
+        if (!_initialized)
+        {
+            _initialized = true;
+            _highest = seq;
+            _bitmap = 1UL;
+            return true;
+        }
+        if (seq > _highest)
+        {
+            uint shift = seq - _highest;
+            _bitmap = shift >= 64 ? 1UL : (_bitmap << (int)shift) | 1UL;
+            _highest = seq;
+            return true;
+        }
+        uint delta = _highest - seq;
+        if (delta >= 64) return false;
+        ulong mask = 1UL << (int)delta;
+        if ((_bitmap & mask) != 0) return false;
+        _bitmap |= mask;
+        return true;
+    }
+}

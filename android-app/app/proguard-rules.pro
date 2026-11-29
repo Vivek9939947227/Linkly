@@ -1,0 +1,2 @@
+-keep class com.linkly.protocol.** { *; }
+-dontwarn java.lang.invoke.StringConcatFactory
