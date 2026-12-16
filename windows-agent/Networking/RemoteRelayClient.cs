@@ -360,7 +360,7 @@ public sealed class RemoteRelayClient : IDisposable
             case "session_offer":
             {
                 string devId = root.GetProperty("deviceId").GetString() ?? "";
-                string devName = root.TryGetProperty("deviceName").GetString() ?? "Trusted Phone";
+                string devName = root.TryGetProperty("deviceName", out var devNameEl) ? (devNameEl.GetString() ?? "Trusted Phone") : "Trusted Phone";
                 string phonePub = root.GetProperty("phoneEcdhPubB64").GetString() ?? "";
                 bool known;
                 lock (_stateLock)
