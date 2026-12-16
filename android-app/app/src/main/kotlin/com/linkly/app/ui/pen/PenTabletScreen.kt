@@ -15,8 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoFixNormal
+import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.pen.PenCanvasView
+import com.linkly.app.pen.WritingZone
 import com.linkly.app.ui.common.CornerQuickSwitcher
 import com.linkly.app.ui.common.ImmersiveModeEffect
 import com.linkly.app.ui.home.LinklyRoute
@@ -47,19 +54,16 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     else -> null
 }
 
-/**
- * Clean, distraction-free full-screen Pen Tablet:
- * - True immersive mode (status & navigation bars hidden via WindowInsetsControllerCompat)
- * - Landscape locked + 1:1 PC aspect-ratio lock + reliable TCP stroke delivery
- * - Zero blur over canvas, subtle top-right Corner Quick-Switcher, and minimal Eraser + Clear pill
- */
 @Composable
 fun PenTabletScreen(
     transportManager: LinklyTransportManager,
     onSwitchRoute: (LinklyRoute) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    showCornerSwitcher: Boolean = true
 ) {
-    ImmersiveModeEffect()
+    if (showCornerSwitcher) {
+        ImmersiveModeEffect()
+    }
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -78,6 +82,7 @@ fun PenTabletScreen(
     }
 
     var eraserActive by remember { mutableStateOf(false) }
+    var writingZone by remember { mutableStateOf(WritingZone(enabled = false)) }
     var canvasRef by remember { mutableStateOf<PenCanvasView?>(null) }
 
     Box(
@@ -94,24 +99,81 @@ fun PenTabletScreen(
             update = { view ->
                 view.eraserActive = eraserActive
                 view.pcAspectRatio = pcAspect
+                view.writingZone = writingZone
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle floating top-right Corner Quick-Switcher (Pen <-> Touchpad <-> Keyboard + Home)
-        CornerQuickSwitcher(
-            activeRoute = LinklyRoute.PEN,
-            onSwitchRoute = onSwitchRoute,
-            onHome = {
-                transportManager.sendReleaseAll()
-                onBack()
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-        )
+        if (showCornerSwitcher) {
+            CornerQuickSwitcher(
+                activeRoute = LinklyRoute.PEN,
+                onSwitchRoute = onSwitchRoute,
+                onHome = {
+                    transportManager.sendReleaseAll()
+                    onBack()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            )
+        }
 
-        // Minimal bottom-right floating Eraser + Clear pill
+        // Bottom-left Pan-Pad precision WritingZone controls when active
+        if (writingZone.enabled) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(10.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color(0xB80D1424))
+                    .border(1.dp, Color(0x3338BDF8), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Pan Left",
+                    tint = Color(0xFF93C5FD),
+                    modifier = Modifier.size(18.dp).clickable { writingZone = writingZone.pan(-0.1f, 0f) }
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ArrowUpward,
+                    contentDescription = "Pan Up",
+                    tint = Color(0xFF93C5FD),
+                    modifier = Modifier.size(18.dp).clickable { writingZone = writingZone.pan(0f, -0.1f) }
+                )
+                Icon(
+                    imageVector = Icons.Rounded.CenterFocusStrong,
+                    contentDescription = "Center Zone",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp).clickable { writingZone = writingZone.centered() }
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ArrowDownward,
+                    contentDescription = "Pan Down",
+                    tint = Color(0xFF93C5FD),
+                    modifier = Modifier.size(18.dp).clickable { writingZone = writingZone.pan(0f, 0.1f) }
+                )
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                    contentDescription = "Pan Right",
+                    tint = Color(0xFF93C5FD),
+                    modifier = Modifier.size(18.dp).clickable { writingZone = writingZone.pan(0.1f, 0f) }
+                )
+                Text(
+                    text = "${(writingZone.scale * 100).toInt()}%",
+                    color = Color(0xFF38BDF8),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier
+                        .padding(start = 4.dp)
+                        .clickable { writingZone = writingZone.cycleScale() }
+                )
+            }
+        }
+
+        // Minimal bottom-right floating Pan-Pad + Eraser + Clear pill
         Row(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
@@ -123,6 +185,29 @@ fun PenTabletScreen(
                 .border(1.dp, Color(0x33FFFFFF), RoundedCornerShape(999.dp))
                 .padding(horizontal = 8.dp, vertical = 5.dp)
         ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (writingZone.enabled) Color(0xFF0284C7) else Color.Transparent)
+                    .clickable { writingZone = writingZone.copy(enabled = !writingZone.enabled) }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ZoomIn,
+                    contentDescription = "Pan-Pad Zone",
+                    tint = if (writingZone.enabled) Color.White else Color(0xFFCBD5E1),
+                    modifier = Modifier.size(15.dp)
+                )
+                Text(
+                    text = "Pan-Pad",
+                    color = if (writingZone.enabled) Color.White else Color(0xFFCBD5E1),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),

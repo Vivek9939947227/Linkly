@@ -52,6 +52,14 @@ class PenCanvasView(
             }
         }
 
+    var writingZone: WritingZone = WritingZone(enabled = false)
+        set(value) {
+            if (field != value) {
+                field = value
+                redrawSurface()
+            }
+        }
+
     private val filter = OneEuroFilter2D(minCutoff = 2.4f, beta = 0.06f)
     private val palmGate = PalmRejectionGate(lockWindowMs = 300L)
     private val activePath = Path()
@@ -62,7 +70,6 @@ class PenCanvasView(
 
     private var activeRect = ActiveRect(0f, 0f, 1f, 1f)
     private val activeRectF = RectF()
-    private val fullZone = WritingZone(enabled = false)
 
     private val outerBgPaint = Paint().apply {
         color = Color.parseColor("#04070E")
@@ -324,7 +331,7 @@ class PenCanvasView(
             rawX = rawX,
             rawY = rawY,
             activeRect = activeRect,
-            zone = fullZone,
+            zone = writingZone,
             leftHanded = false
         )
         val (nx, ny) = if (!bypassFilter) {
@@ -401,7 +408,11 @@ class PenCanvasView(
             }
             canvas.restore()
 
-            borderPaint.color = if (eraserActive) Color.parseColor("#F43F5E") else Color.parseColor("#1E3A8A")
+            borderPaint.color = when {
+                eraserActive -> Color.parseColor("#F43F5E")
+                writingZone.enabled -> Color.parseColor("#0EA5E9")
+                else -> Color.parseColor("#1E3A8A")
+            }
             canvas.drawRoundRect(activeRectF, 12f, 12f, borderPaint)
 
             if (hoverX >= 0f && hoverY >= 0f) {

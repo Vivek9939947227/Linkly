@@ -33,14 +33,41 @@ object MessageType {
     const val FILE_META: Byte = 11
     const val FILE_CHUNK: Byte = 12
     const val FILE_ACK: Byte = 13
+    const val TEXT_ACK: Byte = 14
+    const val FILE_CONTROL: Byte = 15
 }
+
+object FileControlOp {
+    const val PAUSE: Byte = 1
+    const val RESUME: Byte = 2
+    const val CANCEL: Byte = 3
+}
+
+data class TextPayloadInfo(
+    val backspaces: Int,
+    val utf8Text: String
+)
+
+data class TextAckInfo(
+    val ackedSeq: Int,
+    val status: Byte
+)
+
+data class FileControlInfo(
+    val transferId: Int,
+    val op: Byte,
+    val offsetBytes: Long
+)
 
 data class FileMetaInfo(
     val transferId: Int,
     val totalBytes: Long,
     val chunkSize: Int,
     val fileName: String,
-    val mimeType: String
+    val mimeType: String,
+    val sha256Hex: String = "",
+    val resumeOffset: Long = 0L,
+    val collisionPolicy: Byte = 0
 )
 
 data class FileChunkInfo(
@@ -52,7 +79,8 @@ data class FileChunkInfo(
 data class FileAckInfo(
     val transferId: Int,
     val status: Byte,
-    val receivedBytes: Long
+    val receivedBytes: Long,
+    val sha256Hex: String = ""
 )
 
 data class MediaFrame(
@@ -175,6 +203,30 @@ object BinaryCodec {
         }.array()
     }
 
+    fun decodeText(payload: ByteArray): TextPayloadInfo? {
+        if (payload.size < 4) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val backspaces = buf.short.toInt() and 0xFFFF
+        val byteLen = buf.short.toInt() and 0xFFFF
+        if (buf.remaining() < byteLen) return null
+        val textBytes = ByteArray(byteLen)
+        buf.get(textBytes)
+        return TextPayloadInfo(backspaces, String(textBytes, StandardCharsets.UTF_8))
+    }
+
+    /** Phase 3: TEXT_ACK ackedSeq i32, status u8 (0 = OK, 1 = Error) */
+    fun encodeTextAck(ackedSeq: Int, status: Byte = 0): ByteArray =
+        ByteBuffer.allocate(5).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(ackedSeq)
+            put(status)
+        }.array()
+
+    fun decodeTextAck(payload: ByteArray): TextAckInfo? {
+        if (payload.size < 5) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        return TextAckInfo(ackedSeq = buf.int, status = buf.get())
+    }
+
     /** Phase 5: 12-byte little-endian media header + encoded JPEG webcam frame bytes */
     fun encodeMediaFrame(
         streamId: Byte,
@@ -216,11 +268,18 @@ object BinaryCodec {
         totalBytes: Long,
         chunkSize: Int,
         fileName: String,
-        mimeType: String
+        mimeType: String,
+        sha256Hex: String = "",
+        resumeOffset: Long = 0L,
+        collisionPolicy: Byte = 0
     ): ByteArray {
         val nameBytes = fileName.toByteArray(StandardCharsets.UTF_8)
         val mimeBytes = mimeType.toByteArray(StandardCharsets.UTF_8)
-        return ByteBuffer.allocate(4 + 8 + 4 + 2 + nameBytes.size + 2 + mimeBytes.size)
+        val shaBytes = sha256Hex.toByteArray(StandardCharsets.UTF_8)
+        val hasExt = shaBytes.isNotEmpty() || resumeOffset > 0L || collisionPolicy != 0.toByte()
+        val size = 4 + 8 + 4 + 2 + nameBytes.size + 2 + mimeBytes.size +
+            if (hasExt) (2 + shaBytes.size + 8 + 1) else 0
+        return ByteBuffer.allocate(size)
             .order(ByteOrder.LITTLE_ENDIAN)
             .apply {
                 putInt(transferId)
@@ -230,6 +289,12 @@ object BinaryCodec {
                 put(nameBytes)
                 putShort(mimeBytes.size.toShort())
                 put(mimeBytes)
+                if (hasExt) {
+                    putShort(shaBytes.size.toShort())
+                    put(shaBytes)
+                    putLong(resumeOffset)
+                    put(collisionPolicy)
+                }
             }.array()
     }
 
@@ -247,12 +312,29 @@ object BinaryCodec {
         if (buf.remaining() < mimeLen) return null
         val mimeBytes = ByteArray(mimeLen)
         buf.get(mimeBytes)
+
+        var sha256Hex = ""
+        var resumeOffset = 0L
+        var collisionPolicy: Byte = 0
+        if (buf.remaining() >= 2) {
+            val shaLen = buf.short.toInt() and 0xFFFF
+            if (buf.remaining() >= shaLen + 9) {
+                val shaBytes = ByteArray(shaLen)
+                buf.get(shaBytes)
+                sha256Hex = String(shaBytes, StandardCharsets.UTF_8)
+                resumeOffset = buf.long
+                collisionPolicy = buf.get()
+            }
+        }
         return FileMetaInfo(
             transferId = transferId,
             totalBytes = totalBytes,
             chunkSize = chunkSize,
             fileName = String(nameBytes, StandardCharsets.UTF_8),
-            mimeType = String(mimeBytes, StandardCharsets.UTF_8)
+            mimeType = String(mimeBytes, StandardCharsets.UTF_8),
+            sha256Hex = sha256Hex,
+            resumeOffset = resumeOffset,
+            collisionPolicy = collisionPolicy
         )
     }
 
@@ -273,12 +355,19 @@ object BinaryCodec {
         return FileChunkInfo(transferId, chunkIndex, data)
     }
 
-    fun encodeFileAck(transferId: Int, status: Byte, receivedBytes: Long): ByteArray =
-        ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN).apply {
+    fun encodeFileAck(transferId: Int, status: Byte, receivedBytes: Long, sha256Hex: String = ""): ByteArray {
+        val shaBytes = sha256Hex.toByteArray(StandardCharsets.UTF_8)
+        val extra = if (shaBytes.isNotEmpty()) 2 + shaBytes.size else 0
+        return ByteBuffer.allocate(13 + extra).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(transferId)
             put(status)
             putLong(receivedBytes)
+            if (shaBytes.isNotEmpty()) {
+                putShort(shaBytes.size.toShort())
+                put(shaBytes)
+            }
         }.array()
+    }
 
     fun decodeFileAck(payload: ByteArray): FileAckInfo? {
         if (payload.size < 13) return null
@@ -286,7 +375,29 @@ object BinaryCodec {
         val transferId = buf.int
         val status = buf.get()
         val receivedBytes = buf.long
-        return FileAckInfo(transferId, status, receivedBytes)
+        var sha = ""
+        if (buf.remaining() >= 2) {
+            val shaLen = buf.short.toInt() and 0xFFFF
+            if (buf.remaining() >= shaLen) {
+                val b = ByteArray(shaLen)
+                buf.get(b)
+                sha = String(b, StandardCharsets.UTF_8)
+            }
+        }
+        return FileAckInfo(transferId, status, receivedBytes, sha)
+    }
+
+    fun encodeFileControl(transferId: Int, op: Byte, offsetBytes: Long = 0L): ByteArray =
+        ByteBuffer.allocate(13).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(transferId)
+            put(op)
+            putLong(offsetBytes)
+        }.array()
+
+    fun decodeFileControl(payload: ByteArray): FileControlInfo? {
+        if (payload.size < 13) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        return FileControlInfo(transferId = buf.int, op = buf.get(), offsetBytes = buf.long)
     }
 
     /** Errata #2: 12-byte GCM nonce = salt(4) | direction(1) | zero(3) | seq(4 LE) */

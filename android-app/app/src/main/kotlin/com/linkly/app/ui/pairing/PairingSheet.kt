@@ -57,9 +57,12 @@ fun parsePairingUri(raw: String): ParsedPairingInfo? {
 @Composable
 fun PairingSheet(
     currentStatus: String,
+    isActiveOrReconnecting: Boolean = false,
     savedPairingUri: String = "",
     onConnectUsb: () -> Unit,
     onConnectWifi: (ParsedPairingInfo) -> Unit,
+    onDisconnect: () -> Unit = {},
+    onUnpair: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -166,6 +169,40 @@ fun PairingSheet(
                     modifier = Modifier.weight(1f)
                 ) {
                     Text("Pair Wi-Fi", color = Color.White)
+                }
+            }
+
+            if (isActiveOrReconnecting || savedPairingUri.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (isActiveOrReconnecting) {
+                        OutlinedButton(
+                            onClick = {
+                                onDisconnect()
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Disconnect", color = Color(0xFFFCA5A5))
+                        }
+                    }
+                    if (savedPairingUri.isNotBlank()) {
+                        OutlinedButton(
+                            onClick = {
+                                uriInput = ""
+                                onUnpair()
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Unpair PC", color = Color(0xFFFBBF24))
+                        }
+                    }
                 }
             }
             Spacer(Modifier.height(24.dp))

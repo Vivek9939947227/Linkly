@@ -54,9 +54,12 @@ fun TrackpadScreen(
     showLatencyHud: Boolean,
     latency: LatencySnapshot,
     onSwitchRoute: (LinklyRoute) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    showCornerSwitcher: Boolean = true
 ) {
-    ImmersiveModeEffect()
+    if (showCornerSwitcher) {
+        ImmersiveModeEffect()
+    }
 
     var sensitivity by remember { mutableFloatStateOf(1.25f) }
     var dragLock by remember { mutableStateOf(false) }
@@ -84,7 +87,7 @@ fun TrackpadScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(end = 156.dp)
+                    .padding(end = if (showCornerSwitcher) 156.dp else 0.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text("Touchpad", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
@@ -249,24 +252,25 @@ fun TrackpadScreen(
             }
         }
 
-        // Subtle floating top-right Corner Quick-Switcher (Pen <-> Touchpad <-> Keyboard + Home)
-        CornerQuickSwitcher(
-            activeRoute = LinklyRoute.MOUSE,
-            onSwitchRoute = { next ->
-                dragLock = false
-                buttonMask = 0
-                onSwitchRoute(next)
-            },
-            onHome = {
-                dragLock = false
-                buttonMask = 0
-                transportManager.sendReleaseAll()
-                onBack()
-            },
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(10.dp)
-        )
+        if (showCornerSwitcher) {
+            CornerQuickSwitcher(
+                activeRoute = LinklyRoute.MOUSE,
+                onSwitchRoute = { next ->
+                    dragLock = false
+                    buttonMask = 0
+                    onSwitchRoute(next)
+                },
+                onHome = {
+                    dragLock = false
+                    buttonMask = 0
+                    transportManager.sendReleaseAll()
+                    onBack()
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+            )
+        }
     }
 }
 

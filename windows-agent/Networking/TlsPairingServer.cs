@@ -1,5 +1,6 @@
 using System;
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -43,14 +44,18 @@ public sealed class TlsPairingServer : IDisposable
     private readonly FileTransferManager _fileManager;
     private readonly CancellationTokenSource _cts = new();
     private readonly object _activeClientLock = new();
+    private readonly ConcurrentDictionary<uint, TaskCompletionSource<bool>> _pendingTextAcks = new();
     private TcpListener? _listener;
-    private Func<MessageType, uint, byte[], Task>? _activeSendAsync;
+    private Func<MessageType, uint, byte[], Task<uint>>? _activeSendAsync;
+    private CancellationTokenSource? _activeClientCts;
+    private long _activeClientId;
 
     public string FingerprintSha256Hex { get; }
     public string SelectedLanIp { get; set; }
     public string LocalLanIp => SelectedLanIp;
     public string PcName => Environment.MachineName;
     public string ReceivedFilesFolder => _fileManager.ReceivedFolder;
+    public IReadOnlyList<FileTransferStatus> TransferHistory => _fileManager.GetHistorySnapshot();
 
     public event Action<SessionMaterial>? SessionEstablished;
     public event Action<string>? StatusChanged;
@@ -58,12 +63,14 @@ public sealed class TlsPairingServer : IDisposable
     public event Action<string, string>? PacketLogged;
     public event Action<MediaFrameHeader, byte[]>? WebcamFrameReceived;
     public event Action<FileTransferStatus>? FileTransferUpdated;
+    public event Action<FileOverwritePrompt>? OverwritePromptRequested;
 
     public TlsPairingServer(InputDispatcher input)
     {
         _input = input;
         _fileManager = new FileTransferManager();
         _fileManager.TransferUpdated += st => FileTransferUpdated?.Invoke(st);
+        _fileManager.OverwritePromptRequested += p => OverwritePromptRequested?.Invoke(p);
         _fileManager.LogEvent += msg => PacketLogged?.Invoke("FILE", msg);
         _cert = CreateSelfSignedEcdsaCert();
         FingerprintSha256Hex = Convert.ToHexString(SHA256.HashData(_cert.RawData)).ToLowerInvariant();
@@ -79,6 +86,7 @@ public sealed class TlsPairingServer : IDisposable
     public void Start()
     {
         _listener = new TcpListener(IPAddress.Any, ControlPort);
+        _listener.Server.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
         _listener.Start();
         StatusChanged?.Invoke($"Listening on {SelectedLanIp}:{ControlPort} (TLS 1.2+)");
         _ = AcceptLoopAsync(_cts.Token);
@@ -86,7 +94,7 @@ public sealed class TlsPairingServer : IDisposable
 
     public async Task<bool> SendFileToPhoneAsync(string filePath)
     {
-        Func<MessageType, uint, byte[], Task>? sendAsync;
+        Func<MessageType, uint, byte[], Task<uint>>? sendAsync;
         lock (_activeClientLock)
         {
             sendAsync = _activeSendAsync;
@@ -96,7 +104,75 @@ public sealed class TlsPairingServer : IDisposable
             PacketLogged?.Invoke("FILE", "Cannot send file: no Android device connected");
             return false;
         }
-        return await _fileManager.SendFileAsync(filePath, sendAsync, _cts.Token).ConfigureAwait(false);
+        return await _fileManager.SendFileAsync(filePath, (t, ts, p) => sendAsync(t, ts, p), _cts.Token).ConfigureAwait(false);
+    }
+
+    public async Task<bool> SendTextToPhoneAsync(string utf8Text, int timeoutMs = 3000)
+    {
+        if (string.IsNullOrEmpty(utf8Text)) return false;
+        Func<MessageType, uint, byte[], Task<uint>>? sendAsync;
+        lock (_activeClientLock)
+        {
+            sendAsync = _activeSendAsync;
+        }
+        if (sendAsync is null) return false;
+
+        byte[] payload = WireCodec.EncodeText(0, utf8Text);
+        var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        uint sentSeq = await sendAsync(MessageType.Text, (uint)Environment.TickCount, payload).ConfigureAwait(false);
+        if (sentSeq == 0) return false;
+
+        _pendingTextAcks[sentSeq] = tcs;
+        try
+        {
+            var completed = await Task.WhenAny(tcs.Task, Task.Delay(timeoutMs)).ConfigureAwait(false);
+            return completed == tcs.Task && tcs.Task.Result;
+        }
+        finally
+        {
+            _pendingTextAcks.TryRemove(sentSeq, out _);
+        }
+    }
+
+    public void PauseTransfer(uint transferId)
+    {
+        _fileManager.PauseTransfer(transferId);
+        _ = SendFileControlBestEffortAsync(transferId, FileControlOp.Pause);
+    }
+
+    public void ResumeTransfer(uint transferId)
+    {
+        _fileManager.ResumeTransfer(transferId);
+        _ = SendFileControlBestEffortAsync(transferId, FileControlOp.Resume);
+    }
+
+    public void CancelTransfer(uint transferId)
+    {
+        _fileManager.CancelTransfer(transferId);
+        _ = SendFileControlBestEffortAsync(transferId, FileControlOp.Cancel);
+    }
+
+    public void ResolveIncomingOverwrite(uint transferId, FileOverwriteChoice choice)
+    {
+        _fileManager.ResolveIncomingOverwrite(transferId, choice);
+    }
+
+    private async Task SendFileControlBestEffortAsync(uint transferId, FileControlOp op)
+    {
+        Func<MessageType, uint, byte[], Task<uint>>? sendAsync;
+        lock (_activeClientLock)
+        {
+            sendAsync = _activeSendAsync;
+        }
+        if (sendAsync is null) return;
+        try
+        {
+            byte[] payload = WireCodec.EncodeFileControl(transferId, op, 0);
+            _ = await sendAsync(MessageType.FileControl, (uint)Environment.TickCount, payload).ConfigureAwait(false);
+        }
+        catch
+        {
+        }
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -107,9 +183,14 @@ public sealed class TlsPairingServer : IDisposable
             {
                 var client = await _listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
                 client.NoDelay = true;
+                client.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
                 _ = HandleClientAsync(client, ct);
             }
             catch (OperationCanceledException)
+            {
+                break;
+            }
+            catch (ObjectDisposedException)
             {
                 break;
             }
@@ -120,13 +201,22 @@ public sealed class TlsPairingServer : IDisposable
         }
     }
 
-    private async Task HandleClientAsync(TcpClient client, CancellationToken ct)
+    private async Task HandleClientAsync(TcpClient client, CancellationToken hostCt)
     {
+        long myClientId = Interlocked.Increment(ref _activeClientId);
+        using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(hostCt);
+        lock (_activeClientLock)
+        {
+            try { _activeClientCts?.Cancel(); } catch { }
+            _activeClientCts = linkedCts;
+        }
+        CancellationToken ct = linkedCts.Token;
+
         using (client)
         await using (var ssl = new SslStream(client.GetStream(), leaveInnerStreamOpen: false))
         using (var writeLock = new SemaphoreSlim(1, 1))
         {
-            Func<MessageType, uint, byte[], Task>? mySendAsync = null;
+            Func<MessageType, uint, byte[], Task<uint>>? mySendAsync = null;
             try
             {
                 await ssl.AuthenticateAsServerAsync(new SslServerAuthenticationOptions
@@ -170,15 +260,17 @@ public sealed class TlsPairingServer : IDisposable
                 var replay = new ReplayWindow();
                 var txSeq = new SequenceCounter();
 
-                async Task SendEncryptedFrameAsync(MessageType type, uint tsUs, byte[] plain)
+                async Task<uint> SendEncryptedFrameAsync(MessageType type, uint tsUs, byte[] plain)
                 {
                     await writeLock.WaitAsync(ct).ConfigureAwait(false);
                     try
                     {
-                        byte[]? framed = BuildFramedPacket(aesKey, salt, type, txSeq.Next(), tsUs, plain);
-                        if (framed is null) return;
+                        uint seq = txSeq.Next();
+                        byte[]? framed = BuildFramedPacket(aesKey, salt, type, seq, tsUs, plain);
+                        if (framed is null) return 0;
                         await ssl.WriteAsync(framed, ct).ConfigureAwait(false);
                         await ssl.FlushAsync(ct).ConfigureAwait(false);
+                        return seq;
                     }
                     finally
                     {
@@ -189,7 +281,10 @@ public sealed class TlsPairingServer : IDisposable
                 mySendAsync = SendEncryptedFrameAsync;
                 lock (_activeClientLock)
                 {
-                    _activeSendAsync = mySendAsync;
+                    if (Interlocked.Read(ref _activeClientId) == myClientId)
+                    {
+                        _activeSendAsync = mySendAsync;
+                    }
                 }
 
                 byte[] lenBuf = new byte[2];
@@ -207,7 +302,18 @@ public sealed class TlsPairingServer : IDisposable
 
                     if (header.Type == MessageType.Ping)
                     {
-                        await SendEncryptedFrameAsync(MessageType.Pong, header.TimestampUs, Array.Empty<byte>()).ConfigureAwait(false);
+                        _ = await SendEncryptedFrameAsync(MessageType.Pong, header.TimestampUs, Array.Empty<byte>()).ConfigureAwait(false);
+                    }
+                    else if (header.Type == MessageType.Text)
+                    {
+                        _input.DispatchPacket(header.Type, plaintext);
+                        LogInputPacket(header.Type, plaintext.Length);
+                        byte[] textAck = WireCodec.EncodeTextAck(header.Seq, 0);
+                        _ = await SendEncryptedFrameAsync(MessageType.TextAck, (uint)Environment.TickCount, textAck).ConfigureAwait(false);
+                    }
+                    else if (header.Type == MessageType.TextAck)
+                    {
+                        ResolveTextAck(plaintext);
                     }
                     else if (header.Type == MessageType.WebcamFrame)
                     {
@@ -218,7 +324,7 @@ public sealed class TlsPairingServer : IDisposable
                         byte[]? ack = _fileManager.HandleIncomingMeta(plaintext);
                         if (ack is not null)
                         {
-                            await SendEncryptedFrameAsync(MessageType.FileAck, (uint)Environment.TickCount, ack).ConfigureAwait(false);
+                            _ = await SendEncryptedFrameAsync(MessageType.FileAck, (uint)Environment.TickCount, ack).ConfigureAwait(false);
                         }
                     }
                     else if (header.Type == MessageType.FileChunk)
@@ -226,12 +332,16 @@ public sealed class TlsPairingServer : IDisposable
                         byte[]? ack = _fileManager.HandleIncomingChunk(plaintext);
                         if (ack is not null)
                         {
-                            await SendEncryptedFrameAsync(MessageType.FileAck, (uint)Environment.TickCount, ack).ConfigureAwait(false);
+                            _ = await SendEncryptedFrameAsync(MessageType.FileAck, (uint)Environment.TickCount, ack).ConfigureAwait(false);
                         }
                     }
                     else if (header.Type == MessageType.FileAck)
                     {
                         _fileManager.HandleIncomingAck(plaintext);
+                    }
+                    else if (header.Type == MessageType.FileControl)
+                    {
+                        _fileManager.HandleIncomingFileControl(plaintext);
                     }
                     else
                     {
@@ -240,24 +350,57 @@ public sealed class TlsPairingServer : IDisposable
                     }
                 }
             }
+            catch (OperationCanceledException)
+            {
+            }
+            catch (ObjectDisposedException)
+            {
+            }
             catch (Exception ex)
             {
-                StatusChanged?.Invoke($"Disconnected ({ex.GetType().Name})");
-                PacketLogged?.Invoke("TLS", $"Session ended: {ex.Message}");
+                if (Interlocked.Read(ref _activeClientId) == myClientId)
+                {
+                    StatusChanged?.Invoke($"Disconnected ({ex.GetType().Name})");
+                    PacketLogged?.Invoke("TLS", $"Session ended: {ex.Message}");
+                }
             }
             finally
             {
+                bool isCurrent = Interlocked.Read(ref _activeClientId) == myClientId;
                 lock (_activeClientLock)
                 {
                     if (ReferenceEquals(_activeSendAsync, mySendAsync))
                     {
                         _activeSendAsync = null;
                     }
+                    if (ReferenceEquals(_activeClientCts, linkedCts))
+                    {
+                        _activeClientCts = null;
+                    }
                 }
-                _fileManager.CancelIncoming();
-                ConnectionChanged?.Invoke("Disconnected", "Waiting for Android...");
-                _input.ReleaseAll();
+                if (isCurrent)
+                {
+                    foreach (var kv in _pendingTextAcks)
+                    {
+                        if (_pendingTextAcks.TryRemove(kv.Key, out var tcs))
+                        {
+                            tcs.TrySetResult(false);
+                        }
+                    }
+                    _fileManager.CancelIncoming();
+                    ConnectionChanged?.Invoke("Disconnected", "Waiting for Android...");
+                    _input.ReleaseAll();
+                }
             }
+        }
+    }
+
+    private void ResolveTextAck(byte[] plaintext)
+    {
+        if (WireCodec.TryDecodeTextAck(plaintext, out var ack) &&
+            _pendingTextAcks.TryRemove(ack.AckedSeq, out var tcs))
+        {
+            tcs.TrySetResult(ack.Status == 0);
         }
     }
 

@@ -124,4 +124,33 @@ public sealed class WireCodecTests
         Assert.Equal((byte)1, ack.Status);
         Assert.Equal(128_000UL, ack.ReceivedBytes);
     }
+
+    [Fact]
+    public void TextAckAndFileControlRoundTripCleanly()
+    {
+        byte[] ackRaw = WireCodec.EncodeTextAck(77u, 0);
+        Assert.Equal(5, ackRaw.Length);
+        Assert.True(WireCodec.TryDecodeTextAck(ackRaw, out var textAck));
+        Assert.Equal(77u, textAck.AckedSeq);
+        Assert.Equal((byte)0, textAck.Status);
+
+        byte[] ctrlRaw = WireCodec.EncodeFileControl(91u, FileControlOp.Pause, 65536UL);
+        Assert.Equal(13, ctrlRaw.Length);
+        Assert.True(WireCodec.TryDecodeFileControl(ctrlRaw, out var ctrl));
+        Assert.Equal(91u, ctrl.TransferId);
+        Assert.Equal(FileControlOp.Pause, ctrl.Op);
+        Assert.Equal(65536UL, ctrl.OffsetBytes);
+    }
+
+    [Fact]
+    public void ExtendedFileMetaWithSha256RoundTripCleanly()
+    {
+        string sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        byte[] metaRaw = WireCodec.EncodeFileMeta(88u, 512_000UL, 64_000u, "report.pdf", "application/pdf", sha, 128_000UL, 1);
+        Assert.True(WireCodec.TryDecodeFileMeta(metaRaw, out var meta));
+        Assert.Equal(88u, meta.TransferId);
+        Assert.Equal(sha, meta.Sha256Hex);
+        Assert.Equal(128_000UL, meta.ResumeOffset);
+        Assert.Equal((byte)1, meta.CollisionPolicy);
+    }
 }

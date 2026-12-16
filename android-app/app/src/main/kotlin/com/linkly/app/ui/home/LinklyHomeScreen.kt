@@ -30,6 +30,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
@@ -41,6 +42,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -61,27 +63,26 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.linkly.app.net.ConnectionPhase
 import com.linkly.app.net.LatencySnapshot
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.net.TransportMode
+import com.linkly.app.ui.common.InputWorkspaceScreen
 import com.linkly.app.ui.files.FileShareScreen
 import com.linkly.app.ui.glass.BlurPreference
 import com.linkly.app.ui.glass.GlassCapabilities
 import com.linkly.app.ui.glass.GlassCard
 import com.linkly.app.ui.hud.LatencyHudOverlay
-import com.linkly.app.ui.keyboard.KeyboardScreen
 import com.linkly.app.ui.pairing.PairingSheet
-import com.linkly.app.ui.pen.PenTabletScreen
 import com.linkly.app.ui.theme.LinklyPalette
-import com.linkly.app.ui.trackpad.TrackpadScreen
 import com.linkly.app.ui.webcam.WebcamScreen
 
 enum class LinklyRoute(val title: String, val subtitle: String, val icon: ImageVector) {
-    PEN("Pen Tablet", "Full-screen low-latency ink", Icons.Rounded.Draw),
-    KEYBOARD("Keyboard", "Full-screen PC & Gboard sync", Icons.Rounded.Keyboard),
+    PEN("Pen / Pan-Pad", "Full-screen low-latency ink & zone", Icons.Rounded.Draw),
+    KEYBOARD("Keyboard", "Confirmed delivery + Gboard sync", Icons.Rounded.Keyboard),
     MOUSE("Mouse / Trackpad", "Full-screen multi-touch", Icons.Rounded.Mouse),
-    FILES("File Share", "Phone ↔ PC fast transfer", Icons.Rounded.UploadFile),
-    WEBCAM("Webcam", "CameraX virtual feed", Icons.Rounded.CameraAlt),
+    FILES("File Share", "SHA-256 Pause/Resume transfer", Icons.Rounded.UploadFile),
+    WEBCAM("Webcam", "Camera2 virtual feed", Icons.Rounded.CameraAlt),
     SETTINGS("Settings", "Glass, transport & HUD", Icons.Rounded.Settings)
 }
 
@@ -117,44 +118,31 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
         if (activeRoute == null) {
             LinklyHomeContent(
                 transportLabel = transportState.statusLabel,
+                phase = transportState.phase,
                 isWifi = transportState.mode == TransportMode.WIFI_UDP,
-                isConnected = transportState.connected,
                 latency = transportState.latency,
                 showLatencyHud = showLatencyHud,
                 blurEnabled = policy.blurEnabled,
                 onSelectRoute = { activeRoute = it },
-                onOpenPairSheet = { showPairingSheet = true }
+                onOpenPairSheet = { showPairingSheet = true },
+                onDisconnect = { transportManager.disconnectByUser() }
             )
-        } else if (activeRoute == LinklyRoute.PEN) {
-            PenTabletScreen(
+        } else if (
+            activeRoute == LinklyRoute.KEYBOARD ||
+            activeRoute == LinklyRoute.MOUSE ||
+            activeRoute == LinklyRoute.PEN
+        ) {
+            val initialPage = when (activeRoute) {
+                LinklyRoute.KEYBOARD -> 0
+                LinklyRoute.MOUSE -> 1
+                else -> 2
+            }
+            InputWorkspaceScreen(
                 transportManager = transportManager,
-                onSwitchRoute = { next ->
-                    transportManager.sendReleaseAll()
-                    activeRoute = next
-                },
-                onBack = { activeRoute = null }
-            )
-        } else if (activeRoute == LinklyRoute.MOUSE) {
-            TrackpadScreen(
-                transportManager = transportManager,
+                initialPage = initialPage,
                 showLatencyHud = showLatencyHud,
                 latency = transportState.latency,
-                onSwitchRoute = { next ->
-                    transportManager.sendReleaseAll()
-                    activeRoute = next
-                },
-                onBack = { activeRoute = null }
-            )
-        } else if (activeRoute == LinklyRoute.KEYBOARD) {
-            KeyboardScreen(
-                transportManager = transportManager,
-                showLatencyHud = showLatencyHud,
-                latency = transportState.latency,
-                onSwitchRoute = { next ->
-                    transportManager.sendReleaseAll()
-                    activeRoute = next
-                },
-                onBack = { activeRoute = null }
+                onBackHome = { activeRoute = null }
             )
         } else if (activeRoute == LinklyRoute.FILES) {
             FileShareScreen(
@@ -177,11 +165,13 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
                 showLatencyHud = showLatencyHud,
                 policyReason = policy.reason,
                 latency = transportState.latency,
+                phase = transportState.phase,
                 onToggleBlur = { enabled ->
                     blurPref = if (enabled) BlurPreference.AUTO else BlurPreference.OFF
                 },
                 onToggleHud = { showLatencyHud = it },
                 onSendPing = { transportManager.sendPingNow() },
+                onDisconnect = { transportManager.disconnectByUser() },
                 onBack = { activeRoute = null }
             )
         }
@@ -189,11 +179,14 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
         if (showPairingSheet) {
             PairingSheet(
                 currentStatus = transportState.statusLabel,
+                isActiveOrReconnecting = transportState.phase != ConnectionPhase.DISCONNECTED,
                 savedPairingUri = transportManager.getSavedPairingUri(),
                 onConnectUsb = { transportManager.connectUsbAdbReverse() },
                 onConnectWifi = { info ->
                     transportManager.connectWifi(info.host, info.port, info.fingerprintSha256, info.pcName)
                 },
+                onDisconnect = { transportManager.disconnectByUser() },
+                onUnpair = { transportManager.unpair() },
                 onDismiss = { showPairingSheet = false }
             )
         }
@@ -203,19 +196,25 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
 @Composable
 private fun LinklyHomeContent(
     transportLabel: String,
+    phase: ConnectionPhase,
     isWifi: Boolean,
-    isConnected: Boolean,
     latency: LatencySnapshot,
     showLatencyHud: Boolean,
     blurEnabled: Boolean,
     onSelectRoute: (LinklyRoute) -> Unit,
-    onOpenPairSheet: () -> Unit
+    onOpenPairSheet: () -> Unit,
+    onDisconnect: () -> Unit
 ) {
     val gridState = rememberLazyGridState()
     val collapsed by remember {
         derivedStateOf {
             gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 72
         }
+    }
+    val statusDotColor = when (phase) {
+        ConnectionPhase.CONNECTED -> LinklyPalette.ConnectedEmerald
+        ConnectionPhase.RECONNECTING, ConnectionPhase.CONNECTING -> Color(0xFFFBBF24)
+        ConnectionPhase.DISCONNECTED -> Color(0xFF94A3B8)
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -240,36 +239,60 @@ private fun LinklyHomeContent(
                         color = LinklyPalette.TextPrimary
                     )
                     Spacer(Modifier.height(10.dp))
-                    GlassCard(
-                        blurEnabled = blurEnabled,
-                        cornerRadius = 999.dp,
-                        onClick = onOpenPairSheet
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                        GlassCard(
+                            blurEnabled = blurEnabled,
+                            cornerRadius = 999.dp,
+                            onClick = onOpenPairSheet,
+                            modifier = Modifier.weight(1f, fill = false)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(
-                                        if (isConnected) LinklyPalette.ConnectedEmerald else Color(0xFFFBBF24),
-                                        CircleShape
-                                    )
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Icon(
-                                imageVector = if (isWifi) Icons.Rounded.Wifi else Icons.Rounded.Usb,
-                                contentDescription = null,
-                                tint = LinklyPalette.AccentCyan,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                text = transportLabel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = LinklyPalette.TextPrimary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(statusDotColor, CircleShape)
+                                )
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = if (isWifi) Icons.Rounded.Wifi else Icons.Rounded.Usb,
+                                    contentDescription = null,
+                                    tint = LinklyPalette.AccentCyan,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = transportLabel,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = LinklyPalette.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        if (phase != ConnectionPhase.DISCONNECTED) {
+                            OutlinedButton(
+                                onClick = onDisconnect,
+                                shape = RoundedCornerShape(999.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.LinkOff,
+                                    contentDescription = "Disconnect",
+                                    tint = Color(0xFFFCA5A5),
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(Modifier.width(4.dp))
+                                Text("Disconnect", color = Color(0xFFFCA5A5), fontSize = 11.sp)
+                            }
                         }
                     }
 
@@ -357,7 +380,7 @@ private fun LinklyHomeContent(
                     Text(
                         text = transportLabel,
                         fontSize = 12.sp,
-                        color = LinklyPalette.ConnectedEmerald
+                        color = statusDotColor
                     )
                 }
             }
@@ -409,9 +432,11 @@ private fun FeatureShellScreen(
     showLatencyHud: Boolean,
     policyReason: String,
     latency: LatencySnapshot,
+    phase: ConnectionPhase,
     onToggleBlur: (Boolean) -> Unit,
     onToggleHud: (Boolean) -> Unit,
     onSendPing: () -> Unit,
+    onDisconnect: () -> Unit,
     onBack: () -> Unit
 ) {
     Column(
@@ -502,6 +527,16 @@ private fun FeatureShellScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Send Encrypted PING Probe", color = Color.White)
+                    }
+                    if (phase != ConnectionPhase.DISCONNECTED) {
+                        Spacer(Modifier.height(10.dp))
+                        OutlinedButton(
+                            onClick = onDisconnect,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Disconnect Session", color = Color(0xFFFCA5A5))
+                        }
                     }
                 }
             }

@@ -2,19 +2,29 @@ package com.linkly.app.net
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.Uri
 import android.os.Environment
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import com.linkly.protocol.BinaryCodec
 import com.linkly.protocol.ClockSyncMath
+import com.linkly.protocol.FileControlOp
+import com.linkly.protocol.FileMetaInfo
 import com.linkly.protocol.MessageType
 import com.linkly.protocol.ProtocolConst
 import com.linkly.protocol.SpscRingBuffer
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
 import java.io.DataInputStream
@@ -26,7 +36,11 @@ import java.net.InetAddress
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -34,10 +48,29 @@ import javax.net.ssl.SSLSocket
 
 enum class TransportMode { USB_TCP, WIFI_UDP }
 
+enum class ConnectionPhase { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING }
+
 enum class TransferDirection(val label: String) {
     PHONE_TO_PC("Phone → PC"),
     PC_TO_PHONE("PC → Phone")
 }
+
+enum class FileTransferStatus(val label: String) {
+    TRANSFERRING("Transferring"),
+    PAUSED("Paused"),
+    COMPLETED("Completed"),
+    CANCELLED("Cancelled"),
+    FAILED("Failed"),
+    AWAITING_OVERWRITE("Exists · Action Required")
+}
+
+enum class OverwriteChoice { OVERWRITE, RENAME, SKIP }
+
+data class FileOverwritePrompt(
+    val transferId: Int,
+    val fileName: String,
+    val totalBytes: Long
+)
 
 data class FileTransferItem(
     val transferId: Int,
@@ -47,10 +80,16 @@ data class FileTransferItem(
     val totalBytes: Long,
     val bytesTransferred: Long,
     val percent: Int,
-    val completed: Boolean,
+    val status: FileTransferStatus = FileTransferStatus.TRANSFERRING,
+    val sha256Hex: String = "",
+    val sha256Verified: Boolean = false,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val sourceUri: Uri? = null,
     val savedUri: Uri? = null,
     val error: String? = null
-)
+) {
+    val completed: Boolean get() = status == FileTransferStatus.COMPLETED
+}
 
 data class LatencySnapshot(
     val rttMs: Double = 0.0,
@@ -61,40 +100,72 @@ data class LatencySnapshot(
 
 data class TransportUiState(
     val connected: Boolean = false,
+    val phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     val mode: TransportMode = TransportMode.USB_TCP,
-    val statusLabel: String = "Not Connected · Tap Pair PC",
+    val targetName: String = "",
+    val statusLabel: String = "Disconnected · Tap Pair PC",
     val latency: LatencySnapshot = LatencySnapshot(),
     val pcScreenWidth: Int = 1920,
-    val pcScreenHeight: Int = 1080
+    val pcScreenHeight: Int = 1080,
+    val lastRemoteText: String = ""
 )
+
+private data class SessionTarget(
+    val host: String,
+    val port: Int,
+    val expectedSha256: String?,
+    val mode: TransportMode,
+    val label: String
+)
+
+private class OutgoingControlState {
+    val lock = Object()
+    @Volatile var paused: Boolean = false
+    @Volatile var cancelled: Boolean = false
+}
 
 private class IncomingFileReceiver(
-    val transferId: Int,
+    val meta: FileMetaInfo,
     val fileName: String,
     val mimeType: String,
-    val totalBytes: Long,
     val mediaUri: Uri,
     val outputStream: OutputStream,
+    val digest: MessageDigest = MessageDigest.getInstance("SHA-256"),
     var bytesReceived: Long = 0L,
-    var lastReportedPct: Int = -1
+    var lastReportedPct: Int = -1,
+    @Volatile var paused: Boolean = false
 )
 
-class LinklyTransportManager(private val context: Context) {
+class LinklyTransportManager private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences("linkly_pairing_prefs", Context.MODE_PRIVATE)
     private val _state = MutableStateFlow(TransportUiState())
     val state: StateFlow<TransportUiState> = _state.asStateFlow()
 
-    private val _fileTransfers = MutableStateFlow<List<FileTransferItem>>(emptyList())
+    private val _fileTransfers = MutableStateFlow<List<FileTransferItem>>(loadPersistedHistory())
     val fileTransfers: StateFlow<List<FileTransferItem>> = _fileTransfers.asStateFlow()
 
+    private val _pendingOverwrite = MutableStateFlow<FileOverwritePrompt?>(null)
+    val pendingOverwrite: StateFlow<FileOverwritePrompt?> = _pendingOverwrite.asStateFlow()
+
     private val ringBuffer = SpscRingBuffer(capacityPowerOfTwo = 256, slotSize = 1500)
-    private val txSeq = AtomicInteger(1)
+    private val tcpTxSeq = AtomicInteger(1)
+    private val udpTxSeq = AtomicInteger(1)
     private val nextFileId = AtomicInteger(5000)
     private val dropped = AtomicLong(0)
     private val sentWindowCount = AtomicInteger(0)
     private val webcamInFlight = AtomicInteger(0)
     private val udpVerified = AtomicBoolean(false)
-    private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val userDisconnected = AtomicBoolean(true)
+    private val sessionEpoch = AtomicLong(0L)
+    private val lastPongElapsedMs = AtomicLong(0L)
+    private val backoffAttempt = AtomicInteger(0)
+
+    private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "LinklySessionIo")
+    }
+    private val scheduler = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "LinklyHeartbeat").apply { isDaemon = true }
+    }
     private val penTcpExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "LinklyPenTcp").apply { priority = Thread.MAX_PRIORITY }
     }
@@ -102,9 +173,17 @@ class LinklyTransportManager(private val context: Context) {
     private val fileTxExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "LinklyFileTx")
     }
+
+    private val sessionLock = Any()
     private val tcpWriteLock = Any()
     private val incomingFileLock = Any()
+    private val pendingTextAcks = ConcurrentHashMap<Int, CompletableDeferred<Boolean>>()
+    private val outgoingControls = ConcurrentHashMap<Int, OutgoingControlState>()
+
     private var incomingFile: IncomingFileReceiver? = null
+    private var pendingCollisionMeta: Pair<FileMetaInfo, String>? = null
+    private var lastTarget: SessionTarget? = null
+    private var reconnectFuture: ScheduledFuture<*>? = null
 
     @Volatile private var sessionKey: ByteArray? = null
     @Volatile private var sessionSalt: ByteArray? = null
@@ -118,6 +197,13 @@ class LinklyTransportManager(private val context: Context) {
 
     private val rttSamplesMs = ArrayDeque<Double>(64)
 
+    init {
+        startHeartbeatWatchdog()
+        registerNetworkCallback()
+    }
+
+    fun isUserDisconnected(): Boolean = userDisconnected.get()
+
     fun getSavedPairingUri(): String = prefs.getString("last_uri", "") ?: ""
 
     private fun savePairingInfo(host: String, port: Int, sha256Pin: String, pcName: String) {
@@ -126,91 +212,220 @@ class LinklyTransportManager(private val context: Context) {
     }
 
     fun connectUsbAdbReverse(port: Int = 48200) {
-        ioExecutor.execute {
-            openSession("127.0.0.1", port, expectedSha256 = null, mode = TransportMode.USB_TCP, label = "USB")
-        }
+        val target = SessionTarget("127.0.0.1", port, null, TransportMode.USB_TCP, "USB")
+        startTargetConnection(target)
     }
 
     fun connectWifi(host: String, port: Int, sha256Pin: String, pcName: String) {
         savePairingInfo(host, port, sha256Pin, pcName)
+        val target = SessionTarget(host, port, sha256Pin, TransportMode.WIFI_UDP, pcName)
+        startTargetConnection(target)
+    }
+
+    private fun startTargetConnection(target: SessionTarget) {
+        userDisconnected.set(false)
+        lastTarget = target
+        backoffAttempt.set(0)
+        cancelScheduledReconnect()
+        LinklyConnectionService.startOrUpdate(context)
+        val epoch = sessionEpoch.incrementAndGet()
         ioExecutor.execute {
-            openSession(host, port, expectedSha256 = sha256Pin, mode = TransportMode.WIFI_UDP, label = pcName)
+            openSession(target, epoch)
         }
     }
 
-    private fun openSession(
-        host: String,
-        port: Int,
-        expectedSha256: String?,
-        mode: TransportMode,
-        label: String
-    ) {
-        disconnectInternal()
-        _state.value = _state.value.copy(connected = false, mode = mode, statusLabel = "Connecting · $label...")
-        try {
-            val ssl = PinnedTlsSocketFactory(expectedSha256).connect(host, port)
-            val input = BufferedInputStream(ssl.inputStream)
-            val line = readLineUtf8(input)
-            val json = JSONObject(line)
-            val key = Base64.decode(json.getString("aesKeyB64"), Base64.DEFAULT)
-            val salt = Base64.decode(json.getString("saltB64"), Base64.DEFAULT)
-            val udpPort = json.optInt("udpPort", 48201)
-            val pcName = json.optString("pcName", label)
-            val screenW = json.optInt("screenWidth", 1920).coerceAtLeast(320)
-            val screenH = json.optInt("screenHeight", 1080).coerceAtLeast(240)
-
-            // Critical: switch persistent TLS stream to infinite read timeout after handshake
-            ssl.soTimeout = 0
-            ssl.tcpNoDelay = true
-
-            sessionKey = key
-            sessionSalt = salt
-            tlsSocket = ssl
-            activeMode = mode
-            udpVerified.set(false)
-            remoteAddr = InetAddress.getByName(host)
-            remoteUdpPort = udpPort
-            txSeq.set(1)
-
-            val tcpOut = DataOutputStream(ssl.outputStream)
-            tcpOutStream = tcpOut
-
-            startTcpReceiveThread(DataInputStream(input))
-            if (mode == TransportMode.WIFI_UDP) {
-                udpSocket = DatagramSocket().apply { soTimeout = 2000 }
-                startUdpReceiveThread()
-                sendUdpProbePing(key, salt)
+    private fun openSession(target: SessionTarget, epoch: Long) {
+        synchronized(sessionLock) {
+            if (epoch != sessionEpoch.get() || userDisconnected.get()) return
+            disconnectInternal()
+            val connectingLabel = if (backoffAttempt.get() > 0) {
+                "Reconnecting · ${target.label}..."
+            } else {
+                "Connecting · ${target.label}..."
             }
-
-            senderThread = HotPathSenderThread(context, ringBuffer) { packet, len ->
-                try {
-                    if (activeMode == TransportMode.WIFI_UDP && udpVerified.get()) {
-                        val addr = remoteAddr ?: return@HotPathSenderThread
-                        udpSocket?.send(DatagramPacket(packet, len, addr, remoteUdpPort))
-                    } else {
-                        writeTcpFrame(tcpOut, packet, len)
-                    }
-                    sentWindowCount.incrementAndGet()
-                } catch (_: Exception) {
-                    dropped.incrementAndGet()
-                }
-            }.also { it.start() }
-
-            val pill = if (mode == TransportMode.USB_TCP) "Connected · USB" else "Connected · $pcName"
-            _state.value = _state.value.copy(
-                connected = true,
-                mode = mode,
-                statusLabel = pill,
-                pcScreenWidth = screenW,
-                pcScreenHeight = screenH
-            )
-            sendPingNow()
-        } catch (ex: Exception) {
+            val nextPhase = if (backoffAttempt.get() > 0) {
+                ConnectionPhase.RECONNECTING
+            } else {
+                ConnectionPhase.CONNECTING
+            }
             _state.value = _state.value.copy(
                 connected = false,
-                mode = mode,
-                statusLabel = "Disconnected (${ex.javaClass.simpleName})"
+                phase = nextPhase,
+                mode = target.mode,
+                targetName = target.label,
+                statusLabel = connectingLabel
             )
+
+            try {
+                val ssl = PinnedTlsSocketFactory(target.expectedSha256).connect(target.host, target.port, timeoutMs = 5_000)
+                if (epoch != sessionEpoch.get() || userDisconnected.get()) {
+                    runCatching { ssl.close() }
+                    return
+                }
+                val input = BufferedInputStream(ssl.inputStream)
+                val line = readLineUtf8(input)
+                val json = JSONObject(line)
+                val key = Base64.decode(json.getString("aesKeyB64"), Base64.DEFAULT)
+                val salt = Base64.decode(json.getString("saltB64"), Base64.DEFAULT)
+                val udpPort = json.optInt("udpPort", 48201)
+                val pcName = json.optString("pcName", target.label)
+                val screenW = json.optInt("screenWidth", 1920).coerceAtLeast(320)
+                val screenH = json.optInt("screenHeight", 1080).coerceAtLeast(240)
+
+                ssl.soTimeout = 0
+                ssl.tcpNoDelay = true
+                ssl.keepAlive = true
+
+                sessionKey = key
+                sessionSalt = salt
+                tlsSocket = ssl
+                activeMode = target.mode
+                udpVerified.set(false)
+                remoteAddr = InetAddress.getByName(target.host)
+                remoteUdpPort = udpPort
+                tcpTxSeq.set(1)
+                udpTxSeq.set(1)
+                backoffAttempt.set(0)
+                lastPongElapsedMs.set(SystemClock.elapsedRealtime())
+
+                val tcpOut = DataOutputStream(ssl.outputStream)
+                tcpOutStream = tcpOut
+
+                startTcpReceiveThread(DataInputStream(input), epoch)
+                if (target.mode == TransportMode.WIFI_UDP) {
+                    udpSocket = DatagramSocket().apply { soTimeout = 2000 }
+                    startUdpReceiveThread(epoch)
+                    sendUdpProbePing(key, salt)
+                }
+
+                senderThread = HotPathSenderThread(context, ringBuffer) { packet, len ->
+                    try {
+                        if (activeMode == TransportMode.WIFI_UDP && udpVerified.get()) {
+                            val addr = remoteAddr ?: return@HotPathSenderThread
+                            udpSocket?.send(DatagramPacket(packet, len, addr, remoteUdpPort))
+                        } else {
+                            writeTcpFrame(tcpOut, packet, len)
+                        }
+                        sentWindowCount.incrementAndGet()
+                    } catch (_: Exception) {
+                        dropped.incrementAndGet()
+                    }
+                }.also { it.start() }
+
+                val pill = if (target.mode == TransportMode.USB_TCP) {
+                    "Connected · USB"
+                } else {
+                    "Connected · $pcName"
+                }
+                _state.value = _state.value.copy(
+                    connected = true,
+                    phase = ConnectionPhase.CONNECTED,
+                    mode = target.mode,
+                    targetName = pcName,
+                    statusLabel = pill,
+                    pcScreenWidth = screenW,
+                    pcScreenHeight = screenH
+                )
+                sendPingNow()
+            } catch (ex: Exception) {
+                disconnectInternal()
+                if (epoch == sessionEpoch.get() && !userDisconnected.get()) {
+                    scheduleReconnect("Reconnect (${ex.javaClass.simpleName})")
+                }
+            }
+        }
+    }
+
+    private fun startHeartbeatWatchdog() {
+        scheduler.scheduleWithFixedDelay({
+            try {
+                if (userDisconnected.get()) return@scheduleWithFixedDelay
+                val current = _state.value
+                if (current.phase == ConnectionPhase.CONNECTED) {
+                    val sincePong = SystemClock.elapsedRealtime() - lastPongElapsedMs.get()
+                    if (sincePong > 10_000L) {
+                        scheduleReconnect("Heartbeat timeout (>10s)")
+                        return@scheduleWithFixedDelay
+                    }
+                    sendReliableTcp(MessageType.PING, ByteArray(0))
+                }
+            } catch (_: Exception) {
+            }
+        }, 3_000L, 3_000L, TimeUnit.MILLISECONDS)
+    }
+
+    private fun registerNetworkCallback() {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val req = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
+            .build()
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                val target = lastTarget ?: return
+                if (!userDisconnected.get() && _state.value.phase == ConnectionPhase.RECONNECTING && target.mode == TransportMode.WIFI_UDP) {
+                    backoffAttempt.set(0)
+                    triggerImmediateReconnect("Network restored")
+                }
+            }
+
+            override fun onLost(network: Network) {
+                val target = lastTarget ?: return
+                if (!userDisconnected.get() && target.mode == TransportMode.WIFI_UDP && _state.value.phase == ConnectionPhase.CONNECTED) {
+                    scheduleReconnect("Wi-Fi changed · Reconnecting...")
+                }
+            }
+        }
+        runCatching { cm.registerNetworkCallback(req, cb) }
+    }
+
+    @Synchronized
+    private fun cancelScheduledReconnect() {
+        reconnectFuture?.cancel(false)
+        reconnectFuture = null
+    }
+
+    @Synchronized
+    private fun triggerImmediateReconnect(reason: String) {
+        val target = lastTarget ?: return
+        if (userDisconnected.get()) return
+        cancelScheduledReconnect()
+        _state.value = _state.value.copy(
+            connected = false,
+            phase = ConnectionPhase.RECONNECTING,
+            statusLabel = "Reconnecting... ($reason)"
+        )
+        val epoch = sessionEpoch.incrementAndGet()
+        ioExecutor.execute { openSession(target, epoch) }
+    }
+
+    @Synchronized
+    private fun scheduleReconnect(reason: String) {
+        val target = lastTarget ?: return
+        if (userDisconnected.get()) return
+        cancelScheduledReconnect()
+
+        val attempt = backoffAttempt.getAndIncrement()
+        val delayMs = BACKOFF_STEPS_MS[minOf(attempt, BACKOFF_STEPS_MS.lastIndex)]
+        _state.value = _state.value.copy(
+            connected = false,
+            phase = ConnectionPhase.RECONNECTING,
+            statusLabel = "Reconnecting in ${delayMs}ms..."
+        )
+        failAllPendingTextAcks()
+
+        val epoch = sessionEpoch.incrementAndGet()
+        reconnectFuture = scheduler.schedule({
+            if (epoch == sessionEpoch.get() && !userDisconnected.get()) {
+                ioExecutor.execute { openSession(target, epoch) }
+            }
+        }, delayMs, TimeUnit.MILLISECONDS)
+    }
+
+    private fun failAllPendingTextAcks() {
+        val keys = pendingTextAcks.keys.toList()
+        for (k in keys) {
+            pendingTextAcks.remove(k)?.complete(false)
         }
     }
 
@@ -218,7 +433,7 @@ class LinklyTransportManager(private val context: Context) {
         val addr = remoteAddr ?: return
         val sock = udpSocket ?: return
         runCatching {
-            val seq = txSeq.getAndIncrement()
+            val seq = udpTxSeq.getAndIncrement()
             val nowUs = (System.nanoTime() / 1_000L).toInt()
             val header = ByteBuffer.allocate(ProtocolConst.HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
                 BinaryCodec.writeHeader(this, MessageType.PING, 0x0001, seq, nowUs, 0)
@@ -237,36 +452,35 @@ class LinklyTransportManager(private val context: Context) {
         }
     }
 
-    private fun sendReliableTcpSync(type: Byte, plaintext: ByteArray): Boolean {
-        if (plaintext.size > 65000) return false
-        val key = sessionKey ?: return false
-        val salt = sessionSalt ?: return false
-        val out = tcpOutStream ?: return false
+    private fun sendReliableTcpWithSeq(type: Byte, plaintext: ByteArray): Int {
+        if (plaintext.size > 65000) return -1
+        val key = sessionKey ?: return -1
+        val salt = sessionSalt ?: return -1
+        val out = tcpOutStream ?: return -1
         return try {
             synchronized(tcpWriteLock) {
-                val seq = txSeq.getAndIncrement()
+                val seq = tcpTxSeq.getAndIncrement()
                 val nowUs = (System.nanoTime() / 1_000L).toInt()
                 val header = ByteBuffer.allocate(ProtocolConst.HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
                     BinaryCodec.writeHeader(this, type, 0x0001, seq, nowUs, plaintext.size.toShort())
                 }.array()
                 val wire = BinaryCodec.sealAesGcm(key, salt, ProtocolConst.DIR_PHONE_TO_PC, seq, header, plaintext)
-                if (wire.size > 65535) return false
+                if (wire.size > 65535) return -1
                 out.writeShort(wire.size)
                 out.write(wire, 0, wire.size)
                 out.flush()
                 sentWindowCount.incrementAndGet()
+                seq
             }
-            true
         } catch (_: Exception) {
             dropped.incrementAndGet()
-            false
+            -1
         }
     }
 
-    /**
-     * Strictly ordered, reliable TCP_NODELAY delivery for handwriting strokes and shortcuts.
-     * Never uses lossy UDP and never drops DOWN/MOVE/UP events.
-     */
+    private fun sendReliableTcpSync(type: Byte, plaintext: ByteArray): Boolean =
+        sendReliableTcpWithSeq(type, plaintext) > 0
+
     fun sendReliableTcp(type: Byte, plaintext: ByteArray) {
         if (plaintext.size > 65000) return
         penTcpExecutor.execute {
@@ -274,45 +488,219 @@ class LinklyTransportManager(private val context: Context) {
         }
     }
 
+    /**
+     * Confirmed TEXT delivery: waits for Windows TEXT_ACK matching the sent seq (up to 3s).
+     */
+    suspend fun sendTextConfirmed(backspaces: Int, utf8Text: String, timeoutMs: Long = 3000L): Boolean {
+        if (!_state.value.connected) return false
+        val payload = BinaryCodec.encodeText(backspaces, utf8Text)
+        val deferred = CompletableDeferred<Boolean>()
+        val seq = sendReliableTcpWithSeq(MessageType.TEXT, payload)
+        if (seq <= 0) return false
+        pendingTextAcks[seq] = deferred
+        val ok = withTimeoutOrNull(timeoutMs) { deferred.await() } ?: false
+        pendingTextAcks.remove(seq)
+        return ok
+    }
+
     fun sendPenInputReliable(payload: ByteArray) {
         sendReliableTcp(MessageType.INPUT, payload)
     }
 
     fun sendPingNow() {
-        enqueueEncrypted(MessageType.PING, ByteArray(0))
+        sendReliableTcp(MessageType.PING, ByteArray(0))
     }
 
     fun sendReleaseAll() {
         sendReliableTcp(MessageType.RELEASE_ALL, ByteArray(0))
     }
 
-    /**
-     * Phone -> PC bidirectional file streaming over reliable encrypted TCP (64 KB chunks).
-     * Uses ContentResolver with zero storage permissions required.
-     */
     fun sendFilesToPc(uris: List<Uri>) {
         if (uris.isEmpty()) return
         fileTxExecutor.execute {
             for (uri in uris) {
-                streamSingleUriToPc(uri)
+                streamSingleUriToPc(uri, existingTransferId = null)
             }
         }
     }
 
-    private fun streamSingleUriToPc(uri: Uri) {
+    fun retryOutgoingTransfer(transferId: Int) {
+        val item = _fileTransfers.value.firstOrNull {
+            it.transferId == transferId && it.direction == TransferDirection.PHONE_TO_PC
+        } ?: return
+        val uri = item.sourceUri ?: return
+        fileTxExecutor.execute {
+            streamSingleUriToPc(uri, existingTransferId = transferId)
+        }
+    }
+
+    fun pauseTransfer(transferId: Int) {
+        outgoingControls[transferId]?.let { ctrl ->
+            synchronized(ctrl.lock) {
+                ctrl.paused = true
+                ctrl.lock.notifyAll()
+            }
+            val current = _fileTransfers.value.firstOrNull { it.transferId == transferId }
+            if (current != null && current.status == FileTransferStatus.TRANSFERRING) {
+                upsertTransfer(current.copy(status = FileTransferStatus.PAUSED), persist = false)
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.PAUSE, current.bytesTransferred))
+            }
+            return
+        }
+        synchronized(incomingFileLock) {
+            val rx = incomingFile
+            if (rx != null && rx.meta.transferId == transferId) {
+                rx.paused = true
+                val cur = _fileTransfers.value.firstOrNull { it.transferId == transferId }
+                if (cur != null) {
+                    upsertTransfer(cur.copy(status = FileTransferStatus.PAUSED), persist = false)
+                }
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.PAUSE, rx.bytesReceived))
+            }
+        }
+    }
+
+    fun resumeTransfer(transferId: Int) {
+        outgoingControls[transferId]?.let { ctrl ->
+            synchronized(ctrl.lock) {
+                ctrl.paused = false
+                ctrl.lock.notifyAll()
+            }
+            val current = _fileTransfers.value.firstOrNull { it.transferId == transferId }
+            if (current != null && current.status == FileTransferStatus.PAUSED) {
+                upsertTransfer(current.copy(status = FileTransferStatus.TRANSFERRING), persist = false)
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.RESUME, current.bytesTransferred))
+            }
+            return
+        }
+        synchronized(incomingFileLock) {
+            val rx = incomingFile
+            if (rx != null && rx.meta.transferId == transferId) {
+                rx.paused = false
+                val cur = _fileTransfers.value.firstOrNull { it.transferId == transferId }
+                if (cur != null) {
+                    upsertTransfer(cur.copy(status = FileTransferStatus.TRANSFERRING), persist = false)
+                }
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.RESUME, rx.bytesReceived))
+            }
+        }
+    }
+
+    fun cancelTransfer(transferId: Int) {
+        outgoingControls[transferId]?.let { ctrl ->
+            synchronized(ctrl.lock) {
+                ctrl.cancelled = true
+                ctrl.paused = false
+                ctrl.lock.notifyAll()
+            }
+            sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.CANCEL, 0L))
+            return
+        }
+        synchronized(incomingFileLock) {
+            val rx = incomingFile
+            if (rx != null && rx.meta.transferId == transferId) {
+                cancelIncomingFileLocked()
+                val cur = _fileTransfers.value.firstOrNull { it.transferId == transferId }
+                if (cur != null) {
+                    upsertTransfer(cur.copy(status = FileTransferStatus.CANCELLED, error = "Cancelled by user"), persist = true)
+                }
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(transferId, FileControlOp.CANCEL, rx.bytesReceived))
+            }
+        }
+    }
+
+    fun resolveOverwritePrompt(choice: OverwriteChoice) {
+        val pending = synchronized(incomingFileLock) {
+            val p = pendingCollisionMeta
+            pendingCollisionMeta = null
+            _pendingOverwrite.value = null
+            p
+        } ?: return
+
+        val (meta, safeName) = pending
+        when (choice) {
+            OverwriteChoice.OVERWRITE -> {
+                deleteExistingDownload(safeName)
+                startIncomingWrite(meta, safeName)
+            }
+            OverwriteChoice.RENAME -> {
+                val unique = makeUniqueFileName(safeName)
+                startIncomingWrite(meta, unique)
+            }
+            OverwriteChoice.SKIP -> {
+                upsertTransfer(
+                    FileTransferItem(
+                        transferId = meta.transferId,
+                        direction = TransferDirection.PC_TO_PHONE,
+                        fileName = safeName,
+                        mimeType = meta.mimeType,
+                        totalBytes = meta.totalBytes,
+                        bytesTransferred = 0L,
+                        percent = 0,
+                        status = FileTransferStatus.CANCELLED,
+                        sha256Hex = meta.sha256Hex,
+                        error = "Skipped duplicate"
+                    ),
+                    persist = true
+                )
+                sendReliableTcp(MessageType.FILE_CONTROL, BinaryCodec.encodeFileControl(meta.transferId, FileControlOp.CANCEL, 0L))
+                sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(meta.transferId, 2, 0L))
+            }
+        }
+    }
+
+    private fun streamSingleUriToPc(uri: Uri, existingTransferId: Int?) {
         val resolver = context.contentResolver
-        var fileName = "shared_file.bin"
+        var rawName = "shared_file.bin"
         var totalBytes = 0L
         resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
             if (c.moveToFirst()) {
                 val nameIdx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 val sizeIdx = c.getColumnIndex(OpenableColumns.SIZE)
-                if (nameIdx >= 0 && !c.isNull(nameIdx)) fileName = c.getString(nameIdx)
+                if (nameIdx >= 0 && !c.isNull(nameIdx)) rawName = c.getString(nameIdx)
                 if (sizeIdx >= 0 && !c.isNull(sizeIdx)) totalBytes = c.getLong(sizeIdx).coerceAtLeast(0L)
             }
         }
+        val fileName = sanitizeFileName(rawName)
         val mimeType = resolver.getType(uri) ?: "application/octet-stream"
-        val transferId = nextFileId.getAndIncrement()
+        val transferId = existingTransferId ?: nextFileId.getAndIncrement()
+        val ctrl = OutgoingControlState()
+        outgoingControls[transferId] = ctrl
+
+        var computedSha = ""
+        try {
+            val md = MessageDigest.getInstance("SHA-256")
+            val hashBuf = ByteArray(64 * 1024)
+            var measured = 0L
+            resolver.openInputStream(uri)?.use { s ->
+                while (true) {
+                    val r = s.read(hashBuf)
+                    if (r <= 0) break
+                    md.update(hashBuf, 0, r)
+                    measured += r
+                }
+            } ?: throw IllegalStateException("Could not open selected file")
+            if (totalBytes <= 0L) totalBytes = measured
+            computedSha = md.digest().joinToString("") { "%02x".format(it) }
+        } catch (ex: Exception) {
+            outgoingControls.remove(transferId)
+            upsertTransfer(
+                FileTransferItem(
+                    transferId = transferId,
+                    direction = TransferDirection.PHONE_TO_PC,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    totalBytes = totalBytes,
+                    bytesTransferred = 0L,
+                    percent = 0,
+                    status = FileTransferStatus.FAILED,
+                    sourceUri = uri,
+                    error = ex.message ?: "Read failed"
+                ),
+                persist = true
+            )
+            return
+        }
 
         upsertTransfer(
             FileTransferItem(
@@ -323,12 +711,15 @@ class LinklyTransportManager(private val context: Context) {
                 totalBytes = totalBytes,
                 bytesTransferred = 0L,
                 percent = 0,
-                completed = false,
-                savedUri = uri
-            )
+                status = FileTransferStatus.TRANSFERRING,
+                sha256Hex = computedSha,
+                sourceUri = uri
+            ),
+            persist = false
         )
 
         if (!_state.value.connected) {
+            outgoingControls.remove(transferId)
             upsertTransfer(
                 FileTransferItem(
                     transferId = transferId,
@@ -338,9 +729,12 @@ class LinklyTransportManager(private val context: Context) {
                     totalBytes = totalBytes,
                     bytesTransferred = 0L,
                     percent = 0,
-                    completed = false,
+                    status = FileTransferStatus.FAILED,
+                    sha256Hex = computedSha,
+                    sourceUri = uri,
                     error = "Not connected to PC"
-                )
+                ),
+                persist = true
             )
             return
         }
@@ -351,7 +745,10 @@ class LinklyTransportManager(private val context: Context) {
                 totalBytes = totalBytes,
                 chunkSize = ProtocolConst.FILE_CHUNK_SIZE,
                 fileName = fileName,
-                mimeType = mimeType
+                mimeType = mimeType,
+                sha256Hex = computedSha,
+                resumeOffset = 0L,
+                collisionPolicy = 0
             )
             if (!sendReliableTcpSync(MessageType.FILE_META, meta)) {
                 throw IllegalStateException("Failed to send FILE_META")
@@ -364,6 +761,15 @@ class LinklyTransportManager(private val context: Context) {
 
             resolver.openInputStream(uri)?.use { stream ->
                 while (true) {
+                    synchronized(ctrl.lock) {
+                        while (ctrl.paused && !ctrl.cancelled) {
+                            ctrl.lock.wait(250)
+                        }
+                        if (ctrl.cancelled) {
+                            throw CancellationTransferException()
+                        }
+                    }
+
                     val read = stream.read(buffer)
                     if (read <= 0) break
                     val chunk = BinaryCodec.encodeFileChunk(transferId, chunkIndex++, buffer, read)
@@ -383,9 +789,11 @@ class LinklyTransportManager(private val context: Context) {
                                 totalBytes = maxOf(totalBytes, sent),
                                 bytesTransferred = sent,
                                 percent = pct,
-                                completed = false,
-                                savedUri = uri
-                            )
+                                status = if (ctrl.paused) FileTransferStatus.PAUSED else FileTransferStatus.TRANSFERRING,
+                                sha256Hex = computedSha,
+                                sourceUri = uri
+                            ),
+                            persist = false
                         )
                     }
                 }
@@ -400,9 +808,29 @@ class LinklyTransportManager(private val context: Context) {
                     totalBytes = maxOf(totalBytes, sent),
                     bytesTransferred = sent,
                     percent = 100,
-                    completed = true,
-                    savedUri = uri
-                )
+                    status = FileTransferStatus.COMPLETED,
+                    sha256Hex = computedSha,
+                    sha256Verified = computedSha.isNotEmpty(),
+                    sourceUri = uri
+                ),
+                persist = true
+            )
+        } catch (_: CancellationTransferException) {
+            upsertTransfer(
+                FileTransferItem(
+                    transferId = transferId,
+                    direction = TransferDirection.PHONE_TO_PC,
+                    fileName = fileName,
+                    mimeType = mimeType,
+                    totalBytes = totalBytes,
+                    bytesTransferred = _fileTransfers.value.firstOrNull { it.transferId == transferId }?.bytesTransferred ?: 0L,
+                    percent = _fileTransfers.value.firstOrNull { it.transferId == transferId }?.percent ?: 0,
+                    status = FileTransferStatus.CANCELLED,
+                    sha256Hex = computedSha,
+                    sourceUri = uri,
+                    error = "Cancelled"
+                ),
+                persist = true
             )
         } catch (ex: Exception) {
             upsertTransfer(
@@ -414,20 +842,49 @@ class LinklyTransportManager(private val context: Context) {
                     totalBytes = totalBytes,
                     bytesTransferred = 0L,
                     percent = 0,
-                    completed = false,
+                    status = FileTransferStatus.FAILED,
+                    sha256Hex = computedSha,
+                    sourceUri = uri,
                     error = ex.message ?: "Transfer failed"
-                )
+                ),
+                persist = true
             )
+        } finally {
+            outgoingControls.remove(transferId)
         }
     }
 
     private fun handleIncomingFileMeta(plaintext: ByteArray) {
         val meta = BinaryCodec.decodeFileMeta(plaintext) ?: return
+        val safeName = sanitizeFileName(meta.fileName)
         synchronized(incomingFileLock) {
             cancelIncomingFileLocked()
-            val safeName = meta.fileName.substringAfterLast('/').substringAfterLast('\\').ifBlank { "linkly_file.bin" }
-            val mime = meta.mimeType.ifBlank { "application/octet-stream" }
+            if (meta.collisionPolicy == 0.toByte() && existsInDownloads(safeName)) {
+                pendingCollisionMeta = meta to safeName
+                _pendingOverwrite.value = FileOverwritePrompt(meta.transferId, safeName, meta.totalBytes)
+                upsertTransfer(
+                    FileTransferItem(
+                        transferId = meta.transferId,
+                        direction = TransferDirection.PC_TO_PHONE,
+                        fileName = safeName,
+                        mimeType = meta.mimeType.ifBlank { "application/octet-stream" },
+                        totalBytes = meta.totalBytes,
+                        bytesTransferred = 0L,
+                        percent = 0,
+                        status = FileTransferStatus.AWAITING_OVERWRITE,
+                        sha256Hex = meta.sha256Hex
+                    ),
+                    persist = false
+                )
+                return
+            }
+        }
+        startIncomingWrite(meta, safeName)
+    }
 
+    private fun startIncomingWrite(meta: FileMetaInfo, safeName: String) {
+        val mime = meta.mimeType.ifBlank { "application/octet-stream" }
+        synchronized(incomingFileLock) {
             try {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, safeName)
@@ -451,21 +908,23 @@ class LinklyTransportManager(private val context: Context) {
                             totalBytes = 0L,
                             bytesTransferred = 0L,
                             percent = 100,
-                            completed = true,
+                            status = FileTransferStatus.COMPLETED,
+                            sha256Hex = meta.sha256Hex,
+                            sha256Verified = true,
                             savedUri = uri
-                        )
+                        ),
+                        persist = true
                     )
-                    sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(meta.transferId, 1, 0L))
+                    sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(meta.transferId, 1, 0L, meta.sha256Hex))
                     return
                 }
 
                 val out = resolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Could not open MediaStore OutputStream")
                 incomingFile = IncomingFileReceiver(
-                    transferId = meta.transferId,
+                    meta = meta,
                     fileName = safeName,
                     mimeType = mime,
-                    totalBytes = meta.totalBytes,
                     mediaUri = uri,
                     outputStream = out
                 )
@@ -478,9 +937,11 @@ class LinklyTransportManager(private val context: Context) {
                         totalBytes = meta.totalBytes,
                         bytesTransferred = 0L,
                         percent = 0,
-                        completed = false,
+                        status = FileTransferStatus.TRANSFERRING,
+                        sha256Hex = meta.sha256Hex,
                         savedUri = uri
-                    )
+                    ),
+                    persist = false
                 )
                 sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(meta.transferId, 0, 0L))
             } catch (ex: Exception) {
@@ -493,9 +954,11 @@ class LinklyTransportManager(private val context: Context) {
                         totalBytes = meta.totalBytes,
                         bytesTransferred = 0L,
                         percent = 0,
-                        completed = false,
+                        status = FileTransferStatus.FAILED,
+                        sha256Hex = meta.sha256Hex,
                         error = ex.message ?: "Save failed"
-                    )
+                    ),
+                    persist = true
                 )
                 sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(meta.transferId, 2, 0L))
             }
@@ -506,55 +969,86 @@ class LinklyTransportManager(private val context: Context) {
         val chunk = BinaryCodec.decodeFileChunk(plaintext) ?: return
         synchronized(incomingFileLock) {
             val rx = incomingFile ?: return
-            if (rx.transferId != chunk.transferId) return
+            if (rx.meta.transferId != chunk.transferId) return
             try {
                 if (chunk.data.isNotEmpty()) {
                     rx.outputStream.write(chunk.data)
+                    rx.digest.update(chunk.data)
                     rx.bytesReceived += chunk.data.size
                 }
-                val pct = if (rx.totalBytes <= 0L) 100 else ((rx.bytesReceived * 100L) / rx.totalBytes).toInt().coerceIn(0, 100)
-                val done = rx.bytesReceived >= rx.totalBytes
+                val pct = if (rx.meta.totalBytes <= 0L) 100 else ((rx.bytesReceived * 100L) / rx.meta.totalBytes).toInt().coerceIn(0, 100)
+                val done = rx.bytesReceived >= rx.meta.totalBytes
                 if (done) {
                     rx.outputStream.flush()
                     rx.outputStream.close()
-                    val doneVals = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
-                    context.contentResolver.update(rx.mediaUri, doneVals, null, null)
+                    val actualSha = rx.digest.digest().joinToString("") { "%02x".format(it) }
+                    val expectedSha = rx.meta.sha256Hex.lowercase()
+                    val hashValid = expectedSha.isBlank() || expectedSha == actualSha
                     incomingFile = null
 
+                    if (!hashValid) {
+                        runCatching { context.contentResolver.delete(rx.mediaUri, null, null) }
+                        upsertTransfer(
+                            FileTransferItem(
+                                transferId = rx.meta.transferId,
+                                direction = TransferDirection.PC_TO_PHONE,
+                                fileName = rx.fileName,
+                                mimeType = rx.mimeType,
+                                totalBytes = rx.meta.totalBytes,
+                                bytesTransferred = rx.bytesReceived,
+                                percent = 0,
+                                status = FileTransferStatus.FAILED,
+                                sha256Hex = actualSha,
+                                sha256Verified = false,
+                                error = "SHA-256 verification failed"
+                            ),
+                            persist = true
+                        )
+                        sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(rx.meta.transferId, 2, rx.bytesReceived, actualSha))
+                        return
+                    }
+
+                    val doneVals = ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }
+                    context.contentResolver.update(rx.mediaUri, doneVals, null, null)
                     upsertTransfer(
                         FileTransferItem(
-                            transferId = rx.transferId,
+                            transferId = rx.meta.transferId,
                             direction = TransferDirection.PC_TO_PHONE,
                             fileName = rx.fileName,
                             mimeType = rx.mimeType,
-                            totalBytes = rx.totalBytes,
+                            totalBytes = rx.meta.totalBytes,
                             bytesTransferred = rx.bytesReceived,
                             percent = 100,
-                            completed = true,
+                            status = FileTransferStatus.COMPLETED,
+                            sha256Hex = actualSha,
+                            sha256Verified = true,
                             savedUri = rx.mediaUri
-                        )
+                        ),
+                        persist = true
                     )
-                    sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(rx.transferId, 1, rx.bytesReceived))
+                    sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(rx.meta.transferId, 1, rx.bytesReceived, actualSha))
                 } else if (pct != rx.lastReportedPct) {
                     rx.lastReportedPct = pct
                     upsertTransfer(
                         FileTransferItem(
-                            transferId = rx.transferId,
+                            transferId = rx.meta.transferId,
                             direction = TransferDirection.PC_TO_PHONE,
                             fileName = rx.fileName,
                             mimeType = rx.mimeType,
-                            totalBytes = rx.totalBytes,
+                            totalBytes = rx.meta.totalBytes,
                             bytesTransferred = rx.bytesReceived,
                             percent = pct,
-                            completed = false,
+                            status = if (rx.paused) FileTransferStatus.PAUSED else FileTransferStatus.TRANSFERRING,
+                            sha256Hex = rx.meta.sha256Hex,
                             savedUri = rx.mediaUri
-                        )
+                        ),
+                        persist = false
                     )
                 }
             } catch (ex: Exception) {
+                val meta = rx.meta
                 val name = rx.fileName
                 val mime = rx.mimeType
-                val total = rx.totalBytes
                 val received = rx.bytesReceived
                 cancelIncomingFileLocked()
                 upsertTransfer(
@@ -563,12 +1057,13 @@ class LinklyTransportManager(private val context: Context) {
                         direction = TransferDirection.PC_TO_PHONE,
                         fileName = name,
                         mimeType = mime,
-                        totalBytes = total,
+                        totalBytes = meta.totalBytes,
                         bytesTransferred = received,
                         percent = 0,
-                        completed = false,
+                        status = FileTransferStatus.FAILED,
                         error = ex.message ?: "Write error"
-                    )
+                    ),
+                    persist = true
                 )
                 sendReliableTcp(MessageType.FILE_ACK, BinaryCodec.encodeFileAck(chunk.transferId, 2, received))
             }
@@ -577,14 +1072,67 @@ class LinklyTransportManager(private val context: Context) {
 
     private fun handleIncomingFileAck(plaintext: ByteArray) {
         val ack = BinaryCodec.decodeFileAck(plaintext) ?: return
-        if (ack.status.toInt() == 2) {
-            val current = _fileTransfers.value.toMutableList()
-            val idx = current.indexOfFirst { it.transferId == ack.transferId }
-            if (idx >= 0) {
-                current[idx] = current[idx].copy(completed = false, error = "PC rejected file")
-                _fileTransfers.value = current
+        val current = _fileTransfers.value.firstOrNull { it.transferId == ack.transferId } ?: return
+        when (ack.status.toInt()) {
+            1 -> {
+                val updated = current.copy(
+                    status = FileTransferStatus.COMPLETED,
+                    percent = 100,
+                    sha256Verified = ack.sha256Hex.isBlank() || current.sha256Hex.equals(ack.sha256Hex, ignoreCase = true)
+                )
+                upsertTransfer(updated, persist = true)
+            }
+            2 -> {
+                upsertTransfer(
+                    current.copy(
+                        status = FileTransferStatus.FAILED,
+                        error = "PC rejected or SHA-256 failed"
+                    ),
+                    persist = true
+                )
             }
         }
+    }
+
+    private fun handleIncomingFileControl(plaintext: ByteArray) {
+        val ctrl = BinaryCodec.decodeFileControl(plaintext) ?: return
+        outgoingControls[ctrl.transferId]?.let { outCtrl ->
+            synchronized(outCtrl.lock) {
+                when (ctrl.op) {
+                    FileControlOp.PAUSE -> outCtrl.paused = true
+                    FileControlOp.RESUME -> outCtrl.paused = false
+                    FileControlOp.CANCEL -> {
+                        outCtrl.cancelled = true
+                        outCtrl.paused = false
+                    }
+                }
+                outCtrl.lock.notifyAll()
+            }
+        }
+        synchronized(incomingFileLock) {
+            val rx = incomingFile
+            if (rx != null && rx.meta.transferId == ctrl.transferId) {
+                when (ctrl.op) {
+                    FileControlOp.PAUSE -> rx.paused = true
+                    FileControlOp.RESUME -> rx.paused = false
+                    FileControlOp.CANCEL -> cancelIncomingFileLocked()
+                }
+            }
+        }
+        val item = _fileTransfers.value.firstOrNull { it.transferId == ctrl.transferId } ?: return
+        val nextStatus = when (ctrl.op) {
+            FileControlOp.PAUSE -> FileTransferStatus.PAUSED
+            FileControlOp.RESUME -> FileTransferStatus.TRANSFERRING
+            FileControlOp.CANCEL -> FileTransferStatus.CANCELLED
+            else -> item.status
+        }
+        upsertTransfer(
+            item.copy(
+                status = nextStatus,
+                error = if (ctrl.op == FileControlOp.CANCEL) "Cancelled by PC" else item.error
+            ),
+            persist = ctrl.op == FileControlOp.CANCEL
+        )
     }
 
     private fun cancelIncomingFileLocked() {
@@ -594,7 +1142,48 @@ class LinklyTransportManager(private val context: Context) {
         runCatching { context.contentResolver.delete(rx.mediaUri, null, null) }
     }
 
-    private fun upsertTransfer(item: FileTransferItem) {
+    private fun sanitizeFileName(raw: String): String {
+        val base = raw.substringAfterLast('/').substringAfterLast('\\')
+            .replace(Regex("[\\x00-\\x1F<>:\"/\\\\|?*]"), "_")
+            .replace("..", "_")
+            .trim()
+        return base.ifBlank { "linkly_file.bin" }.take(180)
+    }
+
+    private fun existsInDownloads(fileName: String): Boolean {
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(fileName, "%Linkly%")
+        return runCatching {
+            context.contentResolver.query(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                arrayOf(MediaStore.Downloads._ID),
+                selection,
+                args,
+                null
+            )?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+    }
+
+    private fun deleteExistingDownload(fileName: String) {
+        val selection = "${MediaStore.Downloads.DISPLAY_NAME} = ? AND ${MediaStore.Downloads.RELATIVE_PATH} LIKE ?"
+        val args = arrayOf(fileName, "%Linkly%")
+        runCatching {
+            context.contentResolver.delete(MediaStore.Downloads.EXTERNAL_CONTENT_URI, selection, args)
+        }
+    }
+
+    private fun makeUniqueFileName(fileName: String): String {
+        val dot = fileName.lastIndexOf('.')
+        val stem = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        for (i in 1..999) {
+            val candidate = "$stem ($i)$ext"
+            if (!existsInDownloads(candidate)) return candidate
+        }
+        return "$stem-${System.currentTimeMillis()}$ext"
+    }
+
+    private fun upsertTransfer(item: FileTransferItem, persist: Boolean) {
         val list = _fileTransfers.value.toMutableList()
         val idx = list.indexOfFirst { it.transferId == item.transferId && it.direction == item.direction }
         if (idx >= 0) {
@@ -602,7 +1191,62 @@ class LinklyTransportManager(private val context: Context) {
         } else {
             list.add(0, item)
         }
-        _fileTransfers.value = list.take(50)
+        val capped = list.take(50)
+        _fileTransfers.value = capped
+        if (persist) {
+            savePersistedHistory(capped)
+        }
+    }
+
+    private fun savePersistedHistory(items: List<FileTransferItem>) {
+        val arr = JSONArray()
+        items.filter {
+            it.status == FileTransferStatus.COMPLETED ||
+                it.status == FileTransferStatus.CANCELLED ||
+                it.status == FileTransferStatus.FAILED
+        }.take(30).forEach { item ->
+            arr.put(JSONObject().apply {
+                put("id", item.transferId)
+                put("dir", item.direction.name)
+                put("name", item.fileName)
+                put("mime", item.mimeType)
+                put("total", item.totalBytes)
+                put("sent", item.bytesTransferred)
+                put("pct", item.percent)
+                put("status", item.status.name)
+                put("sha", item.sha256Hex)
+                put("verified", item.sha256Verified)
+                put("ts", item.timestampMs)
+                put("uri", item.savedUri?.toString() ?: "")
+                put("err", item.error ?: "")
+            })
+        }
+        prefs.edit().putString("file_history_json", arr.toString()).apply()
+    }
+
+    private fun loadPersistedHistory(): List<FileTransferItem> {
+        val raw = prefs.getString("file_history_json", null) ?: return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { i ->
+                val o = arr.getJSONObject(i)
+                FileTransferItem(
+                    transferId = o.getInt("id"),
+                    direction = TransferDirection.valueOf(o.getString("dir")),
+                    fileName = o.getString("name"),
+                    mimeType = o.optString("mime", "application/octet-stream"),
+                    totalBytes = o.getLong("total"),
+                    bytesTransferred = o.getLong("sent"),
+                    percent = o.getInt("pct"),
+                    status = FileTransferStatus.valueOf(o.getString("status")),
+                    sha256Hex = o.optString("sha", ""),
+                    sha256Verified = o.optBoolean("verified", false),
+                    timestampMs = o.optLong("ts", System.currentTimeMillis()),
+                    savedUri = o.optString("uri", "").takeIf { it.isNotBlank() }?.let { Uri.parse(it) },
+                    error = o.optString("err", "").takeIf { it.isNotBlank() }
+                )
+            }
+        }.getOrDefault(emptyList())
     }
 
     fun sendMediaFrame(type: Byte, plaintext: ByteArray): Boolean {
@@ -629,7 +1273,8 @@ class LinklyTransportManager(private val context: Context) {
     fun enqueueEncrypted(type: Byte, plaintext: ByteArray) {
         val key = sessionKey ?: return
         val salt = sessionSalt ?: return
-        val seq = txSeq.getAndIncrement()
+        val useUdp = activeMode == TransportMode.WIFI_UDP && udpVerified.get()
+        val seq = if (useUdp) udpTxSeq.getAndIncrement() else tcpTxSeq.getAndIncrement()
         val nowUs = (System.nanoTime() / 1_000L).toInt()
         val header = ByteBuffer.allocate(ProtocolConst.HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
             BinaryCodec.writeHeader(this, type, 0x0001, seq, nowUs, plaintext.size.toShort())
@@ -640,11 +1285,11 @@ class LinklyTransportManager(private val context: Context) {
         }
     }
 
-    private fun startUdpReceiveThread() {
+    private fun startUdpReceiveThread(epoch: Long) {
         Thread({
             val buf = ByteArray(1500)
             val pkt = DatagramPacket(buf, buf.size)
-            while (udpSocket?.isClosed == false) {
+            while (epoch == sessionEpoch.get() && udpSocket?.isClosed == false) {
                 try {
                     udpSocket?.receive(pkt)
                     udpVerified.set(true)
@@ -655,9 +1300,9 @@ class LinklyTransportManager(private val context: Context) {
         }, "LinklyUdpRecv").start()
     }
 
-    private fun startTcpReceiveThread(input: DataInputStream) {
+    private fun startTcpReceiveThread(input: DataInputStream, epoch: Long) {
         Thread({
-            while (tlsSocket?.isClosed == false) {
+            while (epoch == sessionEpoch.get() && tlsSocket?.isClosed == false) {
                 try {
                     val len = input.readUnsignedShort()
                     if (len < ProtocolConst.HEADER_BYTES + ProtocolConst.GCM_TAG_BYTES) continue
@@ -667,8 +1312,8 @@ class LinklyTransportManager(private val context: Context) {
                 } catch (_: SocketTimeoutException) {
                     continue
                 } catch (_: Exception) {
-                    if (tlsSocket?.isClosed == false) {
-                        _state.value = _state.value.copy(connected = false, statusLabel = "Disconnected")
+                    if (epoch == sessionEpoch.get() && !userDisconnected.get()) {
+                        scheduleReconnect("Socket dropped")
                     }
                     break
                 }
@@ -685,6 +1330,7 @@ class LinklyTransportManager(private val context: Context) {
 
         when (opened.header.type) {
             MessageType.PONG -> {
+                lastPongElapsedMs.set(SystemClock.elapsedRealtime())
                 val nowUs = (System.nanoTime() / 1_000L).toInt()
                 val rttUs = ClockSyncMath.diffUs(nowUs, opened.header.timestampUs).coerceAtLeast(0)
                 val rttMs = rttUs / 1000.0
@@ -703,9 +1349,19 @@ class LinklyTransportManager(private val context: Context) {
                     )
                 }
             }
+            MessageType.TEXT_ACK -> {
+                val ack = BinaryCodec.decodeTextAck(opened.plaintext) ?: return
+                pendingTextAcks.remove(ack.ackedSeq)?.complete(ack.status.toInt() == 0)
+            }
+            MessageType.TEXT -> {
+                val msg = BinaryCodec.decodeText(opened.plaintext) ?: return
+                _state.value = _state.value.copy(lastRemoteText = msg.utf8Text)
+                sendReliableTcp(MessageType.TEXT_ACK, BinaryCodec.encodeTextAck(opened.header.seq, 0))
+            }
             MessageType.FILE_META -> handleIncomingFileMeta(opened.plaintext)
             MessageType.FILE_CHUNK -> handleIncomingFileChunk(opened.plaintext)
             MessageType.FILE_ACK -> handleIncomingFileAck(opened.plaintext)
+            MessageType.FILE_CONTROL -> handleIncomingFileControl(opened.plaintext)
         }
     }
 
@@ -722,7 +1378,10 @@ class LinklyTransportManager(private val context: Context) {
     private fun disconnectInternal() {
         synchronized(incomingFileLock) {
             cancelIncomingFileLocked()
+            pendingCollisionMeta = null
+            _pendingOverwrite.value = null
         }
+        failAllPendingTextAcks()
         senderThread?.shutdown()
         senderThread = null
         tcpOutStream = null
@@ -735,8 +1394,49 @@ class LinklyTransportManager(private val context: Context) {
         sessionSalt = null
     }
 
-    fun disconnect() {
+    fun disconnectByUser() {
+        userDisconnected.set(true)
+        sessionEpoch.incrementAndGet()
+        cancelScheduledReconnect()
         sendReleaseAll()
-        disconnectInternal()
+        ioExecutor.execute {
+            synchronized(sessionLock) {
+                disconnectInternal()
+            }
+        }
+        LinklyConnectionService.stop(context)
+        _state.value = _state.value.copy(
+            connected = false,
+            phase = ConnectionPhase.DISCONNECTED,
+            statusLabel = "Disconnected"
+        )
+    }
+
+    fun unpair() {
+        prefs.edit().remove("last_uri").apply()
+        lastTarget = null
+        disconnectByUser()
+        _state.value = _state.value.copy(
+            targetName = "",
+            statusLabel = "Disconnected · Tap Pair PC"
+        )
+    }
+
+    fun disconnect() {
+        disconnectByUser()
+    }
+
+    private class CancellationTransferException : RuntimeException()
+
+    companion object {
+        private val BACKOFF_STEPS_MS = longArrayOf(500L, 1_000L, 2_000L, 5_000L)
+
+        @Volatile
+        private var instance: LinklyTransportManager? = null
+
+        fun getInstance(context: Context): LinklyTransportManager =
+            instance ?: synchronized(this) {
+                instance ?: LinklyTransportManager(context.applicationContext).also { instance = it }
+            }
     }
 }

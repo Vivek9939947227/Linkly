@@ -18,26 +18,39 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -48,11 +61,23 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linkly.app.net.FileTransferItem
+import com.linkly.app.net.FileTransferStatus
 import com.linkly.app.net.LatencySnapshot
 import com.linkly.app.net.LinklyTransportManager
+import com.linkly.app.net.OverwriteChoice
 import com.linkly.app.net.TransferDirection
 import com.linkly.app.ui.hud.LatencyHudOverlay
 import com.linkly.app.ui.theme.LinklyPalette
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private enum class FileTab(val label: String) {
+    ALL("All"),
+    RECEIVED("Received"),
+    SENT("Sent"),
+    HISTORY("History")
+}
 
 @Composable
 fun FileShareScreen(
@@ -64,6 +89,21 @@ fun FileShareScreen(
     val context = LocalContext.current
     val transportState by transportManager.state.collectAsState()
     val transfers by transportManager.fileTransfers.collectAsState()
+    val pendingOverwrite by transportManager.pendingOverwrite.collectAsState()
+    var activeTab by remember { mutableStateOf(FileTab.ALL) }
+
+    val filteredTransfers = remember(transfers, activeTab) {
+        when (activeTab) {
+            FileTab.ALL -> transfers
+            FileTab.RECEIVED -> transfers.filter { it.direction == TransferDirection.PC_TO_PHONE }
+            FileTab.SENT -> transfers.filter { it.direction == TransferDirection.PHONE_TO_PC }
+            FileTab.HISTORY -> transfers.filter {
+                it.status == FileTransferStatus.COMPLETED ||
+                    it.status == FileTransferStatus.CANCELLED ||
+                    it.status == FileTransferStatus.FAILED
+            }
+        }
+    }
 
     val filePicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -94,7 +134,7 @@ fun FileShareScreen(
                     Text("File Share", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
                     Text(
                         text = if (transportState.connected) {
-                            "Connected · 64 KB Reliable TCP"
+                            "Connected · 64 KB Reliable TCP · SHA-256"
                         } else {
                             "Connect to Windows PC to transfer files"
                         },
@@ -111,9 +151,8 @@ fun FileShareScreen(
             LatencyHudOverlay(snapshot = latency)
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(10.dp))
 
-        // Primary Phone -> PC Action Button (uses system Document Picker, zero storage permissions)
         Button(
             onClick = { filePicker.launch(arrayOf("*/*")) },
             enabled = transportState.connected,
@@ -124,23 +163,22 @@ fun FileShareScreen(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(54.dp)
+                .height(50.dp)
         ) {
             Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = Color.White)
             Spacer(Modifier.size(8.dp))
             Text("Send Files to PC", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
 
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(8.dp))
 
-        // Destination Info Strip
         Column(
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF0E172A), RoundedCornerShape(14.dp))
                 .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 12.dp, vertical = 8.dp)
         ) {
             Text(
                 text = "Phone → PC saves to: Downloads\\Linkly Received",
@@ -149,25 +187,28 @@ fun FileShareScreen(
                 fontSize = 11.sp
             )
             Text(
-                text = "PC → Phone saves to: Downloads/Linkly (MediaStore)",
+                text = "PC → Phone saves to: Downloads/Linkly (SHA-256 checked)",
                 color = Color(0xFF94A3B8),
                 fontFamily = FontFamily.Monospace,
                 fontSize = 11.sp
             )
         }
 
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
 
-        Text(
-            text = "Transfers (${transfers.size})",
-            color = Color(0xFFCBD5E1),
-            fontWeight = FontWeight.SemiBold,
-            fontSize = 13.sp
-        )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(FileTab.entries) { tab ->
+                FilterChip(
+                    selected = activeTab == tab,
+                    onClick = { activeTab = tab },
+                    label = { Text(tab.label, fontSize = 12.sp) }
+                )
+            }
+        }
 
         Spacer(Modifier.height(8.dp))
 
-        if (transfers.isEmpty()) {
+        if (filteredTransfers.isEmpty()) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
@@ -178,7 +219,7 @@ fun FileShareScreen(
                     .padding(24.dp)
             ) {
                 Text(
-                    text = "Tap \"Send Files to PC\" above or drag & drop files onto the Linkly Windows Dashboard to transfer bidirectionally.",
+                    text = "No transfers in ${activeTab.label}. Tap \"Send Files to PC\" or drop files onto the Linkly Windows Dashboard.",
                     color = Color(0xFF64748B),
                     fontSize = 13.sp
                 )
@@ -190,9 +231,13 @@ fun FileShareScreen(
                     .fillMaxWidth()
                     .weight(1f)
             ) {
-                items(transfers, key = { it.transferId }) { item ->
+                items(filteredTransfers, key = { "${it.direction.name}-${it.transferId}" }) { item ->
                     FileTransferCard(
                         item = item,
+                        onPause = { transportManager.pauseTransfer(item.transferId) },
+                        onResume = { transportManager.resumeTransfer(item.transferId) },
+                        onCancel = { transportManager.cancelTransfer(item.transferId) },
+                        onRetry = { transportManager.retryOutgoingTransfer(item.transferId) },
                         onOpen = {
                             val uri = item.savedUri ?: return@FileTransferCard
                             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -219,19 +264,56 @@ fun FileShareScreen(
             }
         }
     }
+
+    pendingOverwrite?.let { prompt ->
+        AlertDialog(
+            onDismissRequest = { transportManager.resolveOverwritePrompt(OverwriteChoice.RENAME) },
+            containerColor = Color(0xFF111827),
+            titleContentColor = Color.White,
+            textContentColor = Color(0xFFCBD5E1),
+            title = { Text("File Already Exists") },
+            text = {
+                Text(""${prompt.fileName}" (${formatByteSize(prompt.totalBytes)}) already exists in Downloads/Linkly. Choose how to save:")
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(onClick = { transportManager.resolveOverwritePrompt(OverwriteChoice.SKIP) }) {
+                        Text("Skip", color = Color(0xFFFCA5A5))
+                    }
+                    TextButton(onClick = { transportManager.resolveOverwritePrompt(OverwriteChoice.RENAME) }) {
+                        Text("Auto-Rename", color = Color(0xFF93C5FD))
+                    }
+                    Button(
+                        onClick = { transportManager.resolveOverwritePrompt(OverwriteChoice.OVERWRITE) },
+                        colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue)
+                    ) {
+                        Text("Overwrite", color = Color.White)
+                    }
+                }
+            }
+        )
+    }
 }
 
 @Composable
 private fun FileTransferCard(
     item: FileTransferItem,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
+    onCancel: () -> Unit,
+    onRetry: () -> Unit,
     onOpen: () -> Unit,
     onShare: () -> Unit
 ) {
     val isIncoming = item.direction == TransferDirection.PC_TO_PHONE
-    val statusColor = when {
-        item.error != null -> Color(0xFFF87171)
-        item.completed -> Color(0xFF4ADE80)
-        else -> Color(0xFF93C5FD)
+    val statusColor = when (item.status) {
+        FileTransferStatus.COMPLETED -> Color(0xFF4ADE80)
+        FileTransferStatus.FAILED, FileTransferStatus.CANCELLED -> Color(0xFFF87171)
+        FileTransferStatus.PAUSED, FileTransferStatus.AWAITING_OVERWRITE -> Color(0xFFFBBF24)
+        FileTransferStatus.TRANSFERRING -> Color(0xFF93C5FD)
+    }
+    val timeText = remember(item.timestampMs) {
+        SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(item.timestampMs))
     }
 
     Column(
@@ -268,7 +350,7 @@ private fun FileTransferCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${item.direction.label} · ${formatByteSize(item.bytesTransferred)} / ${formatByteSize(item.totalBytes)}",
+                        text = "${item.direction.label} · ${formatByteSize(item.bytesTransferred)} / ${formatByteSize(item.totalBytes)} · $timeText",
                         color = Color(0xFF94A3B8),
                         fontFamily = FontFamily.Monospace,
                         fontSize = 11.sp
@@ -276,10 +358,13 @@ private fun FileTransferCard(
                 }
             }
             Text(
-                text = when {
-                    item.error != null -> "Error"
-                    item.completed -> "100%"
-                    else -> "${item.percent}%"
+                text = when (item.status) {
+                    FileTransferStatus.COMPLETED -> "100%"
+                    FileTransferStatus.PAUSED -> "Paused"
+                    FileTransferStatus.CANCELLED -> "Cancelled"
+                    FileTransferStatus.FAILED -> "Failed"
+                    FileTransferStatus.AWAITING_OVERWRITE -> "Action"
+                    FileTransferStatus.TRANSFERRING -> "${item.percent}%"
                 },
                 color = statusColor,
                 fontFamily = FontFamily.Monospace,
@@ -297,12 +382,66 @@ private fun FileTransferCard(
                 .height(6.dp)
         )
 
+        if (item.sha256Verified) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                Icon(Icons.Rounded.VerifiedUser, contentDescription = "SHA-256 Verified", tint = Color(0xFF34D399), modifier = Modifier.size(14.dp))
+                Text(
+                    text = "SHA-256 Verified ${item.sha256Hex.take(12)}...",
+                    color = Color(0xFF34D399),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp
+                )
+            }
+        }
+
         if (item.error != null) {
             Text(
                 text = item.error,
                 color = Color(0xFFFCA5A5),
                 fontSize = 11.sp
             )
+        }
+
+        if (item.status == FileTransferStatus.TRANSFERRING || item.status == FileTransferStatus.PAUSED) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = if (item.status == FileTransferStatus.PAUSED) onResume else onPause,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = if (item.status == FileTransferStatus.PAUSED) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(if (item.status == FileTransferStatus.PAUSED) "Resume" else "Pause", fontSize = 12.sp)
+                }
+                OutlinedButton(
+                    onClick = onCancel,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.Cancel, contentDescription = null, tint = Color(0xFFFCA5A5), modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Cancel", color = Color(0xFFFCA5A5), fontSize = 12.sp)
+                }
+            }
+        }
+
+        if ((item.status == FileTransferStatus.FAILED || item.status == FileTransferStatus.CANCELLED) &&
+            item.direction == TransferDirection.PHONE_TO_PC &&
+            item.sourceUri != null
+        ) {
+            OutlinedButton(
+                onClick = onRetry,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Retry Transfer", fontSize = 12.sp)
+            }
         }
 
         if (isIncoming && item.completed && item.savedUri != null) {

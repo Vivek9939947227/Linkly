@@ -18,21 +18,50 @@ public enum MessageType : byte
     WebcamFrame = 10,
     FileMeta = 11,
     FileChunk = 12,
-    FileAck = 13
+    FileAck = 13,
+    TextAck = 14,
+    FileControl = 15
 }
+
+public enum FileControlOp : byte
+{
+    Pause = 1,
+    Resume = 2,
+    Cancel = 3
+}
+
+public readonly record struct TextPayloadInfo(
+    ushort Backspaces,
+    string Utf8Text
+);
+
+public readonly record struct TextAckInfo(
+    uint AckedSeq,
+    byte Status
+);
+
+public readonly record struct FileControlInfo(
+    uint TransferId,
+    FileControlOp Op,
+    ulong OffsetBytes
+);
 
 public readonly record struct FileMetaInfo(
     uint TransferId,
     ulong TotalBytes,
     uint ChunkSize,
     string FileName,
-    string MimeType
+    string MimeType,
+    string Sha256Hex = "",
+    ulong ResumeOffset = 0,
+    byte CollisionPolicy = 0
 );
 
 public readonly record struct FileAckInfo(
     uint TransferId,
     byte Status,
-    ulong ReceivedBytes
+    ulong ReceivedBytes,
+    string Sha256Hex = ""
 );
 
 public readonly record struct MediaFrameHeader(
@@ -117,6 +146,56 @@ public static class WireCodec
         return buf;
     }
 
+    public static bool TryDecodeText(ReadOnlySpan<byte> payload, out TextPayloadInfo info)
+    {
+        info = default;
+        if (payload.Length < 4) return false;
+        ushort bs = BinaryPrimitives.ReadUInt16LittleEndian(payload[0..2]);
+        ushort byteLen = BinaryPrimitives.ReadUInt16LittleEndian(payload[2..4]);
+        if (payload.Length < 4 + byteLen) return false;
+        string text = Encoding.UTF8.GetString(payload.Slice(4, byteLen));
+        info = new TextPayloadInfo(bs, text);
+        return true;
+    }
+
+    public static byte[] EncodeTextAck(uint ackedSeq, byte status = 0)
+    {
+        var buf = new byte[5];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), ackedSeq);
+        buf[4] = status;
+        return buf;
+    }
+
+    public static bool TryDecodeTextAck(ReadOnlySpan<byte> payload, out TextAckInfo ack)
+    {
+        ack = default;
+        if (payload.Length < 5) return false;
+        uint seq = BinaryPrimitives.ReadUInt32LittleEndian(payload[0..4]);
+        byte status = payload[4];
+        ack = new TextAckInfo(seq, status);
+        return true;
+    }
+
+    public static byte[] EncodeFileControl(uint transferId, FileControlOp op, ulong offsetBytes)
+    {
+        var buf = new byte[13];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), transferId);
+        buf[4] = (byte)op;
+        BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(5, 8), offsetBytes);
+        return buf;
+    }
+
+    public static bool TryDecodeFileControl(ReadOnlySpan<byte> payload, out FileControlInfo ctrl)
+    {
+        ctrl = default;
+        if (payload.Length < 13) return false;
+        uint id = BinaryPrimitives.ReadUInt32LittleEndian(payload[0..4]);
+        var op = (FileControlOp)payload[4];
+        ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(payload[5..13]);
+        ctrl = new FileControlInfo(id, op, offset);
+        return true;
+    }
+
     public static byte[] EncodeSinglePenInput(
         ulong timeUs,
         float x,
@@ -188,11 +267,23 @@ public static class WireCodec
         return true;
     }
 
-    public static byte[] EncodeFileMeta(uint transferId, ulong totalBytes, uint chunkSize, string fileName, string mimeType)
+    public static byte[] EncodeFileMeta(
+        uint transferId,
+        ulong totalBytes,
+        uint chunkSize,
+        string fileName,
+        string mimeType,
+        string sha256Hex = "",
+        ulong resumeOffset = 0,
+        byte collisionPolicy = 0)
     {
         byte[] nameBytes = Encoding.UTF8.GetBytes(fileName);
         byte[] mimeBytes = Encoding.UTF8.GetBytes(mimeType);
-        var buf = new byte[4 + 8 + 4 + 2 + nameBytes.Length + 2 + mimeBytes.Length];
+        byte[] shaBytes = string.IsNullOrEmpty(sha256Hex) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(sha256Hex);
+        bool hasExt = shaBytes.Length > 0 || resumeOffset > 0 || collisionPolicy != 0;
+
+        int len = 4 + 8 + 4 + 2 + nameBytes.Length + 2 + mimeBytes.Length + (hasExt ? (2 + shaBytes.Length + 8 + 1) : 0);
+        var buf = new byte[len];
         int o = 0;
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(o, 4), transferId); o += 4;
         BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(o, 8), totalBytes); o += 8;
@@ -200,7 +291,18 @@ public static class WireCodec
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(o, 2), (ushort)nameBytes.Length); o += 2;
         nameBytes.CopyTo(buf, o); o += nameBytes.Length;
         BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(o, 2), (ushort)mimeBytes.Length); o += 2;
-        mimeBytes.CopyTo(buf, o);
+        mimeBytes.CopyTo(buf, o); o += mimeBytes.Length;
+        if (hasExt)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(o, 2), (ushort)shaBytes.Length); o += 2;
+            if (shaBytes.Length > 0)
+            {
+                shaBytes.CopyTo(buf, o);
+                o += shaBytes.Length;
+            }
+            BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(o, 8), resumeOffset); o += 8;
+            buf[o] = collisionPolicy;
+        }
         return buf;
     }
 
@@ -217,8 +319,30 @@ public static class WireCodec
         string name = Encoding.UTF8.GetString(payload.Slice(o, nameLen)); o += nameLen;
         ushort mimeLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(o, 2)); o += 2;
         if (payload.Length < o + mimeLen) return false;
-        string mime = Encoding.UTF8.GetString(payload.Slice(o, mimeLen));
-        meta = new FileMetaInfo(id, total, chunkSize, name, mime);
+        string mime = Encoding.UTF8.GetString(payload.Slice(o, mimeLen)); o += mimeLen;
+
+        string sha = "";
+        ulong resumeOffset = 0;
+        byte collisionPolicy = 0;
+        if (payload.Length >= o + 2)
+        {
+            ushort shaLen = BinaryPrimitives.ReadUInt16LittleEndian(payload.Slice(o, 2)); o += 2;
+            if (payload.Length >= o + shaLen)
+            {
+                sha = shaLen > 0 ? Encoding.UTF8.GetString(payload.Slice(o, shaLen)) : "";
+                o += shaLen;
+                if (payload.Length >= o + 8)
+                {
+                    resumeOffset = BinaryPrimitives.ReadUInt64LittleEndian(payload.Slice(o, 8)); o += 8;
+                }
+                if (payload.Length >= o + 1)
+                {
+                    collisionPolicy = payload[o];
+                }
+            }
+        }
+
+        meta = new FileMetaInfo(id, total, chunkSize, name, mime, sha, resumeOffset, collisionPolicy);
         return true;
     }
 
@@ -247,12 +371,18 @@ public static class WireCodec
         return true;
     }
 
-    public static byte[] EncodeFileAck(uint transferId, byte status, ulong receivedBytes)
+    public static byte[] EncodeFileAck(uint transferId, byte status, ulong receivedBytes, string sha256Hex = "")
     {
-        var buf = new byte[13];
+        byte[] shaBytes = string.IsNullOrEmpty(sha256Hex) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(sha256Hex);
+        var buf = new byte[13 + (shaBytes.Length > 0 ? 2 + shaBytes.Length : 0)];
         BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), transferId);
         buf[4] = status;
         BinaryPrimitives.WriteUInt64LittleEndian(buf.AsSpan(5, 8), receivedBytes);
+        if (shaBytes.Length > 0)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(13, 2), (ushort)shaBytes.Length);
+            shaBytes.CopyTo(buf, 15);
+        }
         return buf;
     }
 
@@ -266,7 +396,16 @@ public static class WireCodec
         uint id = BinaryPrimitives.ReadUInt32LittleEndian(payload[0..4]);
         byte status = payload[4];
         ulong received = BinaryPrimitives.ReadUInt64LittleEndian(payload[5..13]);
-        ack = new FileAckInfo(id, status, received);
+        string sha = "";
+        if (payload.Length >= 15)
+        {
+            ushort shaLen = BinaryPrimitives.ReadUInt16LittleEndian(payload[13..15]);
+            if (payload.Length >= 15 + shaLen && shaLen > 0)
+            {
+                sha = Encoding.UTF8.GetString(payload.Slice(15, shaLen));
+            }
+        }
+        ack = new FileAckInfo(id, status, received, sha);
         return true;
     }
 

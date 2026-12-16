@@ -168,4 +168,49 @@ class ProtocolCodecTest {
         assertEquals(1.toByte(), ack.status)
         assertEquals(128_000L, ack.receivedBytes)
     }
+
+    @Test
+    fun textAckAndFileControlRoundTripCleanly() {
+        val ackRaw = BinaryCodec.encodeTextAck(ackedSeq = 99, status = 0)
+        val ack = BinaryCodec.decodeTextAck(ackRaw)!!
+        assertEquals(99, ack.ackedSeq)
+        assertEquals(0.toByte(), ack.status)
+
+        val textRaw = BinaryCodec.encodeText(backspaces = 1, utf8Text = "Confirmed")
+        val textDecoded = BinaryCodec.decodeText(textRaw)!!
+        assertEquals(1, textDecoded.backspaces)
+        assertEquals("Confirmed", textDecoded.utf8Text)
+
+        val ctrlRaw = BinaryCodec.encodeFileControl(77, FileControlOp.PAUSE, 64_000L)
+        val ctrl = BinaryCodec.decodeFileControl(ctrlRaw)!!
+        assertEquals(77, ctrl.transferId)
+        assertEquals(FileControlOp.PAUSE, ctrl.op)
+        assertEquals(64_000L, ctrl.offsetBytes)
+    }
+
+    @Test
+    fun extendedFileMetaWithSha256AndPingHeaderRoundTrip() {
+        val sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        val metaRaw = BinaryCodec.encodeFileMeta(
+            transferId = 88,
+            totalBytes = 256_000L,
+            chunkSize = ProtocolConst.FILE_CHUNK_SIZE,
+            fileName = "deck.pdf",
+            mimeType = "application/pdf",
+            sha256Hex = sha,
+            resumeOffset = 128_000L,
+            collisionPolicy = 1
+        )
+        val meta = BinaryCodec.decodeFileMeta(metaRaw)!!
+        assertEquals(sha, meta.sha256Hex)
+        assertEquals(128_000L, meta.resumeOffset)
+        assertEquals(1.toByte(), meta.collisionPolicy)
+
+        val pingHdr = ByteBuffer.allocate(ProtocolConst.HEADER_BYTES).order(ByteOrder.LITTLE_ENDIAN).apply {
+            BinaryCodec.writeHeader(this, MessageType.PING, 0x0001, 12, 555_000, 0)
+        }.array()
+        val parsed = BinaryCodec.readHeader(pingHdr)
+        assertEquals(MessageType.PING, parsed.type)
+        assertEquals(12, parsed.seq)
+    }
 }
