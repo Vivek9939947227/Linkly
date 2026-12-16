@@ -69,6 +69,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,17 +89,18 @@ import com.linkly.app.ui.glass.GlassCapabilities
 import com.linkly.app.ui.glass.GlassCard
 import com.linkly.app.ui.hud.LatencyHudOverlay
 import com.linkly.app.ui.pairing.PairingSheet
+import com.linkly.app.ui.theme.AuroraBackdrop
 import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.app.ui.webcam.WebcamScreen
 import com.linkly.protocol.RemotePairingParser
 
-enum class LinklyRoute(val title: String, val subtitle: String, val icon: ImageVector) {
-    PEN("Pen / Pan-Pad", "Full-screen low-latency ink & zone", Icons.Rounded.Draw),
-    KEYBOARD("Keyboard", "Gboard sync + confirmed TEXT_ACK", Icons.Rounded.Keyboard),
-    MOUSE("Mouse / Trackpad", "Full-screen multi-touch", Icons.Rounded.Mouse),
-    FILES("File Share", "SHA-256 Pause/Resume transfer", Icons.Rounded.UploadFile),
-    WEBCAM("Webcam", "Camera2 virtual feed", Icons.Rounded.CameraAlt),
-    SETTINGS("Settings", "Relay URL, glass & failover", Icons.Rounded.Settings)
+enum class LinklyRoute(val title: String, val shortTitle: String, val subtitle: String, val icon: ImageVector) {
+    PEN("Pen", "Pen", "Full-screen stylus pad", Icons.Rounded.Draw),
+    KEYBOARD("Keyboard", "Keyboard", "Type directly on your PC", Icons.Rounded.Keyboard),
+    MOUSE("Touchpad", "Touchpad", "Multi-touch pointer control", Icons.Rounded.Mouse),
+    FILES("File Share", "Files", "Send & receive files", Icons.Rounded.UploadFile),
+    WEBCAM("Webcam", "Webcam", "Use phone camera on PC", Icons.Rounded.CameraAlt),
+    SETTINGS("Settings", "Settings", "Appearance, relay & diagnostics", Icons.Rounded.Settings)
 }
 
 @Composable
@@ -108,7 +110,7 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
     var activeRoute by remember { mutableStateOf<LinklyRoute?>(null) }
     var showPairingSheet by remember { mutableStateOf(false) }
     var blurPref by remember { mutableStateOf(BlurPreference.AUTO) }
-    var showLatencyHud by remember { mutableStateOf(true) }
+    var showLatencyHud by remember { mutableStateOf(false) }
 
     val isMediaOrCanvas = activeRoute == LinklyRoute.PEN ||
         activeRoute == LinklyRoute.WEBCAM
@@ -116,20 +118,7 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
         GlassCapabilities.evaluate(context, blurPref, isMediaOrCanvas)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.radialGradient(
-                    colors = listOf(
-                        Color(0xFF13254A),
-                        Color(0xFF0A1121),
-                        LinklyPalette.ObsidianBg
-                    ),
-                    radius = 1200f
-                )
-            )
-    ) {
+    AuroraBackdrop {
         if (activeRoute == null) {
             LinklyHomeContent(
                 transportLabel = transportState.statusLabel,
@@ -248,7 +237,7 @@ private fun LinklyHomeContent(
     }
     val targetDotColor = when (phase) {
         ConnectionPhase.CONNECTED -> LinklyPalette.ConnectedEmerald
-        ConnectionPhase.RECONNECTING, ConnectionPhase.CONNECTING -> Color(0xFFFBBF24)
+        ConnectionPhase.RECONNECTING, ConnectionPhase.CONNECTING -> LinklyPalette.WarningAmber
         ConnectionPhase.DISCONNECTED -> Color(0xFF94A3B8)
     }
     val statusDotColor by animateColorAsState(
@@ -262,58 +251,60 @@ private fun LinklyHomeContent(
         TransportMode.REMOTE_WSS -> Icons.Rounded.Public
     }
 
+    val pillText = when (phase) {
+        ConnectionPhase.CONNECTED -> "Connected"
+        ConnectionPhase.RECONNECTING, ConnectionPhase.CONNECTING -> "Reconnecting"
+        ConnectionPhase.DISCONNECTED -> "Not Connected"
+    }
+
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 28.dp else 18.dp
-        val isWide = maxWidth >= 600.dp
-        val spanAll = if (isWide) 3 else 2
 
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 156.dp),
+                columns = GridCells.Fixed(2),
                 state = gridState,
                 contentPadding = PaddingValues(
                     start = horizontalPad,
                     end = horizontalPad,
-                    top = 64.dp,
-                    bottom = 112.dp
+                    top = 48.dp,
+                    bottom = 116.dp
                 ),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 modifier = Modifier
-                    .widthIn(max = 760.dp)
+                    .widthIn(max = 680.dp)
                     .fillMaxSize()
                     .statusBarsPadding()
             ) {
                 item(span = { GridItemSpan(maxLineSpan) }) {
-                    Column(modifier = Modifier.padding(bottom = 4.dp)) {
-                        Text(
-                            text = "Linkly",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = LinklyPalette.TextPrimary
-                        )
-                        Spacer(Modifier.height(10.dp))
+                    Column(modifier = Modifier.padding(bottom = 8.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
+                            Text(
+                                text = "Linkly",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = LinklyPalette.TextPrimary
+                            )
                             GlassCard(
                                 blurEnabled = blurEnabled,
                                 cornerRadius = 999.dp,
+                                accentGlow = false,
                                 onClick = onOpenPairSheet,
-                                modifier = Modifier
-                                    .weight(1f, fill = false)
-                                    .heightIn(min = 48.dp)
+                                modifier = Modifier.heightIn(min = 38.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
                                     if (phase == ConnectionPhase.CONNECTING || phase == ConnectionPhase.RECONNECTING) {
                                         CircularProgressIndicator(
                                             color = statusDotColor,
                                             strokeWidth = 2.dp,
-                                            modifier = Modifier.size(12.dp)
+                                            modifier = Modifier.size(11.dp)
                                         )
                                     } else {
                                         Box(
@@ -322,16 +313,16 @@ private fun LinklyHomeContent(
                                                 .background(statusDotColor, CircleShape)
                                         )
                                     }
-                                    Spacer(Modifier.width(8.dp))
+                                    Spacer(Modifier.width(7.dp))
                                     Icon(
                                         imageVector = transportIcon,
                                         contentDescription = null,
-                                        tint = LinklyPalette.AccentCyan,
-                                        modifier = Modifier.size(16.dp)
+                                        tint = LinklyPalette.AccentBlue,
+                                        modifier = Modifier.size(14.dp)
                                     )
                                     Spacer(Modifier.width(6.dp))
                                     Text(
-                                        text = transportLabel,
+                                        text = pillText,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = LinklyPalette.TextPrimary,
                                         maxLines = 1,
@@ -339,113 +330,79 @@ private fun LinklyHomeContent(
                                     )
                                 }
                             }
+                        }
 
-                            if (phase != ConnectionPhase.DISCONNECTED) {
+                        if (phase == ConnectionPhase.DISCONNECTED && hasSavedPairing) {
+                            Spacer(Modifier.height(10.dp))
+                            GlassCard(
+                                blurEnabled = blurEnabled,
+                                cornerRadius = 20.dp,
+                                accentGlow = false,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "PC ready to reconnect",
+                                        color = LinklyPalette.TextSecondary,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    OutlinedButton(
+                                        onClick = onSmartConnect,
+                                        shape = RoundedCornerShape(999.dp),
+                                        modifier = Modifier.heightIn(min = 40.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = null,
+                                            tint = LinklyPalette.AccentBlue,
+                                            modifier = Modifier.size(15.dp)
+                                        )
+                                        Spacer(Modifier.width(5.dp))
+                                        Text("Reconnect", color = LinklyPalette.TextPrimary, fontSize = 12.sp)
+                                    }
+                                }
+                            }
+                        } else if (phase == ConnectionPhase.CONNECTED && showLatencyHud) {
+                            Spacer(Modifier.height(10.dp))
+                            LatencyHudOverlay(snapshot = latency)
+                        } else if (phase != ConnectionPhase.DISCONNECTED && phase != ConnectionPhase.CONNECTED) {
+                            Spacer(Modifier.height(10.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(LinklyPalette.GlassFillTop)
+                                    .border(1.dp, LinklyPalette.SpecularRimTopLeft, RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                            ) {
+                                Text(
+                                    text = "Reconnecting to your PC...",
+                                    color = LinklyPalette.TextSecondary,
+                                    fontSize = 12.5.sp
+                                )
                                 OutlinedButton(
                                     onClick = onDisconnect,
                                     shape = RoundedCornerShape(999.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    modifier = Modifier.heightIn(min = 48.dp)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                    modifier = Modifier.heightIn(min = 34.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Rounded.LinkOff,
                                         contentDescription = "Disconnect",
-                                        tint = Color(0xFFFCA5A5),
-                                        modifier = Modifier.size(15.dp)
+                                        tint = LinklyPalette.ErrorRose,
+                                        modifier = Modifier.size(14.dp)
                                     )
-                                    Spacer(Modifier.width(5.dp))
-                                    Text("Disconnect", color = Color(0xFFFCA5A5), fontSize = 12.sp)
-                                }
-                            }
-                        }
-
-                        Spacer(Modifier.height(10.dp))
-                        AnimatedContent(
-                            targetState = phase,
-                            transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
-                            label = "homeConnectionStateBanner"
-                        ) { activePhase ->
-                            when (activePhase) {
-                                ConnectionPhase.DISCONNECTED -> {
-                                    GlassCard(
-                                        blurEnabled = blurEnabled,
-                                        cornerRadius = 18.dp,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = if (hasSavedPairing) "PC ready to reconnect" else "No PC paired yet",
-                                                    color = LinklyPalette.TextPrimary,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontSize = 13.sp
-                                                )
-                                                Text(
-                                                    text = if (hasSavedPairing) {
-                                                        "Tap Reconnect or Pair PC via QR / Remote code."
-                                                    } else {
-                                                        "Scan your Windows Agent QR code or connect USB."
-                                                    },
-                                                    color = LinklyPalette.TextSecondary,
-                                                    fontSize = 11.sp,
-                                                    maxLines = 2
-                                                )
-                                            }
-                                            Spacer(Modifier.width(10.dp))
-                                            OutlinedButton(
-                                                onClick = if (hasSavedPairing) onSmartConnect else onOpenPairSheet,
-                                                shape = RoundedCornerShape(12.dp),
-                                                modifier = Modifier.heightIn(min = 48.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (hasSavedPairing) Icons.Rounded.Refresh else Icons.Rounded.QrCodeScanner,
-                                                    contentDescription = null,
-                                                    tint = LinklyPalette.AccentCyan,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(Modifier.width(6.dp))
-                                                Text(
-                                                    text = if (hasSavedPairing) "Reconnect" else "Pair",
-                                                    color = LinklyPalette.TextPrimary,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING -> {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(Color(0x28FBBF24), RoundedCornerShape(16.dp))
-                                            .border(1.dp, Color(0x55FBBF24), RoundedCornerShape(16.dp))
-                                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                                    ) {
-                                        CircularProgressIndicator(
-                                            color = Color(0xFFFBBF24),
-                                            strokeWidth = 2.dp,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Text(
-                                            text = "Establishing encrypted Linkly session...",
-                                            color = Color(0xFFFDE68A),
-                                            fontSize = 12.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                                ConnectionPhase.CONNECTED -> {
-                                    if (showLatencyHud) {
-                                        LatencyHudOverlay(snapshot = latency)
-                                    }
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Cancel", color = LinklyPalette.ErrorRose, fontSize = 11.5.sp)
                                 }
                             }
                         }
@@ -453,50 +410,44 @@ private fun LinklyHomeContent(
                 }
 
                 items(LinklyRoute.entries, key = { it.name }) { tile ->
+                    val orbBg = if (LinklyPalette.darkMode) Color(0x3638BDF8) else Color(0x1E007AFF)
+                    val orbTint = if (LinklyPalette.darkMode) Color(0xFFE0F2FE) else LinklyPalette.AccentBlue
                     GlassCard(
                         blurEnabled = blurEnabled,
-                        cornerRadius = 24.dp,
+                        cornerRadius = 28.dp,
+                        accentGlow = true,
                         onClick = { onSelectRoute(tile) },
-                        modifier = Modifier.heightIn(min = 148.dp)
+                        modifier = Modifier.heightIn(min = 142.dp)
                     ) {
                         Column(
                             verticalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier
                                 .fillMaxSize()
-                                .padding(16.dp)
+                                .padding(18.dp)
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
                                 modifier = Modifier
-                                    .size(44.dp)
-                                    .background(Color(0x283B82F6), RoundedCornerShape(14.dp))
+                                    .size(48.dp)
+                                    .clip(CircleShape)
+                                    .background(orbBg)
+                                    .border(1.dp, LinklyPalette.SpecularRimTopLeft, CircleShape)
                             ) {
                                 Icon(
                                     imageVector = tile.icon,
-                                    contentDescription = tile.title,
-                                    tint = Color(0xFF93C5FD),
+                                    contentDescription = tile.shortTitle,
+                                    tint = orbTint,
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
 
-                            Column {
-                                Text(
-                                    text = tile.title,
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = LinklyPalette.TextPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Spacer(Modifier.height(3.dp))
-                                Text(
-                                    text = tile.subtitle,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontSize = 12.sp,
-                                    color = LinklyPalette.TextSecondary,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = tile.shortTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = LinklyPalette.TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -510,7 +461,7 @@ private fun LinklyHomeContent(
             modifier = Modifier.align(Alignment.TopCenter)
         ) {
             Surface(
-                color = Color(0xE00A1121),
+                color = LinklyPalette.HeaderBarBg,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -528,9 +479,10 @@ private fun LinklyHomeContent(
                         color = LinklyPalette.TextPrimary
                     )
                     Text(
-                        text = transportLabel,
+                        text = pillText,
                         fontSize = 12.sp,
-                        color = statusDotColor
+                        color = statusDotColor,
+                        fontWeight = FontWeight.SemiBold
                     )
                 }
             }
@@ -541,25 +493,28 @@ private fun LinklyHomeContent(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color.Transparent, Color(0xF0070B14))
-                    )
-                )
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 14.dp)
+                .padding(horizontal = 22.dp, vertical = 16.dp)
         ) {
+            val pillShape = RoundedCornerShape(999.dp)
             Button(
                 onClick = onOpenPairSheet,
-                shape = RoundedCornerShape(18.dp),
+                shape = pillShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = LinklyPalette.AccentBlue,
                     contentColor = Color.White
                 ),
+                contentPadding = PaddingValues(0.dp),
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(54.dp)
+                    .clip(pillShape)
+                    .border(
+                        width = 1.dp,
+                        color = Color(0x88FFFFFF),
+                        shape = pillShape
+                    )
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QrCodeScanner,
@@ -596,12 +551,13 @@ private fun FeatureShellScreen(
     onBack: () -> Unit
 ) {
     var relayDraft by remember(savedRelayUrl) { mutableStateOf(savedRelayUrl) }
+    var showDiagnostics by remember { mutableStateOf(false) }
     var relayMsg by remember(savedRelayUrl) {
         mutableStateOf(
             if (RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)) {
-                "Relay URL configured (ECDH + AES-128-GCM E2E)."
+                "Remote relay address saved."
             } else {
-                "Relay not configured — deploy relay-server/ & save wss:// URL."
+                "Optional: save your remote relay address."
             }
         )
     }
@@ -619,7 +575,11 @@ private fun FeatureShellScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconButton(
                     onClick = onBack,
-                    modifier = Modifier.size(48.dp)
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(LinklyPalette.GlassFillTop)
+                        .border(1.dp, LinklyPalette.SpecularRimTopLeft, CircleShape)
                 ) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
@@ -627,16 +587,16 @@ private fun FeatureShellScreen(
                         tint = LinklyPalette.TextPrimary
                     )
                 }
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(12.dp))
                 Text(
-                    text = route.title,
+                    text = route.shortTitle,
                     style = MaterialTheme.typography.headlineSmall,
                     color = LinklyPalette.TextPrimary
                 )
             }
 
             if (showLatencyHud) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(12.dp))
                 LatencyHudOverlay(snapshot = latency)
             }
 
@@ -644,6 +604,8 @@ private fun FeatureShellScreen(
 
             GlassCard(
                 blurEnabled = route == LinklyRoute.SETTINGS && blurPref != BlurPreference.OFF,
+                cornerRadius = 26.dp,
+                accentGlow = true,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
@@ -652,28 +614,81 @@ private fun FeatureShellScreen(
                         style = MaterialTheme.typography.titleMedium,
                         color = LinklyPalette.TextPrimary
                     )
-                    Spacer(Modifier.height(8.dp))
-                    Text(
-                        text = "Glass Policy: $policyReason",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = LinklyPalette.TextSecondary
-                    )
 
                     if (route == LinklyRoute.SETTINGS) {
                         Spacer(Modifier.height(16.dp))
                         Text(
-                            text = "Worldwide Relay Server (WSS)",
+                            text = "Appearance",
                             color = LinklyPalette.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp
                         )
-                        Spacer(Modifier.height(6.dp))
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = { LinklyPalette.darkMode = false },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (!LinklyPalette.darkMode) LinklyPalette.AccentBlue else LinklyPalette.GlassFillTop,
+                                    contentColor = if (!LinklyPalette.darkMode) Color.White else LinklyPalette.TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                            ) {
+                                Text("Crystal Light", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Button(
+                                onClick = { LinklyPalette.darkMode = true },
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (LinklyPalette.darkMode) LinklyPalette.AccentBlue else LinklyPalette.GlassFillTop,
+                                    contentColor = if (LinklyPalette.darkMode) Color.White else LinklyPalette.TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 44.dp)
+                            ) {
+                                Text("Midnight Liquid", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                        ) {
+                            Text(
+                                text = "Liquid Glass Blur",
+                                color = LinklyPalette.TextPrimary,
+                                fontSize = 14.sp
+                            )
+                            Switch(
+                                checked = blurPref != BlurPreference.OFF,
+                                onCheckedChange = onToggleBlur
+                            )
+                        }
+
+                        Spacer(Modifier.height(14.dp))
+                        Text(
+                            text = "Worldwide Remote",
+                            color = LinklyPalette.TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        Spacer(Modifier.height(4.dp))
                         Text(
                             text = relayMsg,
                             color = if (RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)) {
-                                Color(0xFF6EE7B7)
+                                LinklyPalette.ConnectedEmerald
                             } else {
-                                Color(0xFFFBBF24)
+                                LinklyPalette.TextSecondary
                             },
                             fontSize = 12.sp
                         )
@@ -683,6 +698,7 @@ private fun FeatureShellScreen(
                             onValueChange = { relayDraft = it },
                             label = { Text("Relay URL (e.g. wss://your-relay.onrender.com)") },
                             singleLine = true,
+                            shape = RoundedCornerShape(16.dp),
                             modifier = Modifier.fillMaxWidth()
                         )
                         Spacer(Modifier.height(10.dp))
@@ -695,14 +711,14 @@ private fun FeatureShellScreen(
                                     val cleaned = relayDraft.trim()
                                     val saved = onSaveRelayUrl(cleaned)
                                     relayMsg = if (cleaned.isEmpty()) {
-                                        "Relay URL cleared (not configured)."
+                                        "Relay URL cleared."
                                     } else if (saved) {
                                         "Saved Relay URL: $cleaned"
                                     } else {
                                         "Invalid URL — must start with wss:// (or ws://localhost)."
                                     }
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
                                 modifier = Modifier
                                     .weight(1f)
@@ -713,73 +729,26 @@ private fun FeatureShellScreen(
                             if (hasRemoteTrust || savedRelayUrl.isNotBlank()) {
                                 OutlinedButton(
                                     onClick = onSmartAutoFailover,
-                                    shape = RoundedCornerShape(14.dp),
+                                    shape = RoundedCornerShape(999.dp),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
                                 ) {
-                                    Text("Auto-Failover", color = LinklyPalette.TextPrimary, fontSize = 12.sp)
+                                    Text("Auto-Reconnect", color = LinklyPalette.TextPrimary, fontSize = 12.sp)
                                 }
                             }
                         }
 
-                        Spacer(Modifier.height(16.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text(
-                                text = "Enable Frosted Glass (API 31+)",
-                                color = LinklyPalette.TextPrimary,
-                                fontSize = 14.sp
-                            )
-                            Switch(
-                                checked = blurPref != BlurPreference.OFF,
-                                onCheckedChange = onToggleBlur
-                            )
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text(
-                                text = "Show Pipeline Latency HUD",
-                                color = LinklyPalette.TextPrimary,
-                                fontSize = 14.sp
-                            )
-                            Switch(
-                                checked = showLatencyHud,
-                                onCheckedChange = onToggleHud
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                        Button(
-                            onClick = onSendPing,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                        ) {
-                            Text("Send Encrypted PING Probe", color = Color.White)
-                        }
                         if (phase != ConnectionPhase.DISCONNECTED) {
-                            Spacer(Modifier.height(10.dp))
+                            Spacer(Modifier.height(12.dp))
                             OutlinedButton(
                                 onClick = onDisconnect,
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(999.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                             ) {
-                                Text("Disconnect Session", color = Color(0xFFFCA5A5))
+                                Text("Disconnect Session", color = LinklyPalette.ErrorRose)
                             }
                         }
                     }
@@ -790,21 +759,54 @@ private fun FeatureShellScreen(
                 Spacer(Modifier.height(14.dp))
                 GlassCard(
                     blurEnabled = false,
+                    cornerRadius = 22.dp,
+                    onClick = { showDiagnostics = !showDiagnostics },
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Text(
-                            text = "Phase 6 Preview · Remote Desktop & Second Screen",
+                            text = if (showDiagnostics) "Hide Advanced Diagnostics" else "Advanced Diagnostics",
                             color = LinklyPalette.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
-                            fontSize = 13.sp
+                            fontSize = 13.5.sp
                         )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            text = "Remote screen streaming and extended Second Screen display require the Windows Indirect Display / desktop capture modules arriving in Phase 6.",
-                            color = LinklyPalette.TextSecondary,
-                            fontSize = 12.sp
-                        )
+                        if (showDiagnostics) {
+                            Spacer(Modifier.height(10.dp))
+                            Text(
+                                text = "Glass Policy: $policyReason",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = LinklyPalette.TextSecondary
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    text = "Show Latency HUD",
+                                    color = LinklyPalette.TextPrimary,
+                                    fontSize = 13.sp
+                                )
+                                Switch(
+                                    checked = showLatencyHud,
+                                    onCheckedChange = onToggleHud
+                                )
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Button(
+                                onClick = onSendPing,
+                                shape = RoundedCornerShape(999.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 44.dp)
+                            ) {
+                                Text("Test Connection Latency (PING)", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
                     }
                 }
             }

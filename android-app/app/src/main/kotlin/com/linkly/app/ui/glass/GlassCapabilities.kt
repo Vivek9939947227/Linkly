@@ -13,6 +13,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -39,7 +41,7 @@ object GlassCapabilities {
             return GlassPolicy(false, "Disabled in Appearance settings")
         }
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-            return GlassPolicy(false, "API 29-30 translucent fallback")
+            return GlassPolicy(false, "API 29-30 translucent specular fallback")
         }
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         if (am?.isLowRamDevice == true) {
@@ -49,7 +51,7 @@ object GlassCapabilities {
         if (pm?.isPowerSaveMode == true) {
             return GlassPolicy(false, "Battery Saver active")
         }
-        return GlassPolicy(true, "Frosted glass active (API 31+)")
+        return GlassPolicy(true, "Liquid Glass active (API 31+)")
     }
 }
 
@@ -58,21 +60,22 @@ fun GlassCard(
     modifier: Modifier = Modifier,
     blurEnabled: Boolean = true,
     cornerRadius: Dp = 24.dp,
+    accentGlow: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val bgBrush = if (blurEnabled) {
-        Brush.linearGradient(
-            colors = listOf(Color(0x24FFFFFF), Color(0x10FFFFFF))
+        Brush.verticalGradient(
+            colors = listOf(LinklyPalette.GlassFillTop, LinklyPalette.GlassFillBottom)
         )
     } else {
-        Brush.linearGradient(
-            colors = listOf(LinklyPalette.GlassFallbackDark, Color(0xF00E1525))
+        Brush.verticalGradient(
+            colors = listOf(LinklyPalette.GlassFallbackTop, LinklyPalette.GlassFallbackBottom)
         )
     }
     val borderBrush = Brush.linearGradient(
-        colors = listOf(LinklyPalette.GlassHighlightDark, LinklyPalette.GlassBorderDark)
+        colors = listOf(LinklyPalette.SpecularRimTopLeft, LinklyPalette.SpecularRimBottomRight)
     )
 
     val interactiveModifier = if (onClick != null) {
@@ -85,7 +88,20 @@ fun GlassCard(
         modifier = modifier
             .clip(shape)
             .background(bgBrush, shape)
-            .border(width = 1.dp, brush = borderBrush, shape = shape)
+            .drawWithContent {
+                drawContent()
+                if (accentGlow) {
+                    val glowTint = if (LinklyPalette.darkMode) Color(0x1C38BDF8) else Color(0x38FFFFFF)
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(glowTint, Color.Transparent),
+                            start = Offset.Zero,
+                            end = Offset(size.width * 0.6f, size.height * 0.45f)
+                        )
+                    )
+                }
+            }
+            .border(width = 1.5.dp, brush = borderBrush, shape = shape)
             .then(interactiveModifier),
         content = content
     )

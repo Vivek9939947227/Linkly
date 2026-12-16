@@ -29,6 +29,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontFamily
@@ -42,6 +44,7 @@ import com.linkly.app.ui.common.CornerQuickSwitcher
 import com.linkly.app.ui.common.ImmersiveModeEffect
 import com.linkly.app.ui.home.LinklyRoute
 import com.linkly.app.ui.hud.LatencyHudOverlay
+import com.linkly.app.ui.theme.AuroraBackdrop
 import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.protocol.BinaryCodec
 import com.linkly.protocol.MessageType
@@ -72,15 +75,11 @@ fun TrackpadScreen(
         transportManager.enqueueEncrypted(MessageType.MOUSE, payload)
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(LinklyPalette.ObsidianBg)
-    ) {
+    AuroraBackdrop {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+                .padding(horizontal = 14.dp, vertical = 12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -90,32 +89,44 @@ fun TrackpadScreen(
                     .padding(end = if (showCornerSwitcher) 156.dp else 0.dp)
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Touchpad", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Touchpad", color = LinklyPalette.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                     Text(
                         text = gestureHint,
-                        color = Color(0xFF93C5FD),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp,
+                        color = LinklyPalette.AccentCyan,
+                        fontSize = 11.5.sp,
                         maxLines = 1
                     )
                 }
             }
 
             if (showLatencyHud) {
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 LatencyHudOverlay(snapshot = latency)
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Edge-to-edge full-screen multi-touch precision trackpad surface
+            val padShape = RoundedCornerShape(26.dp)
+            // Edge-to-edge full-screen Liquid Glass multi-touch precision trackpad surface
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .background(Color(0xFF0E172A), RoundedCornerShape(20.dp))
-                    .border(1.dp, Color(0x2EFFFFFF), RoundedCornerShape(20.dp))
+                    .clip(padShape)
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(LinklyPalette.GlassFillTop, LinklyPalette.GlassFillBottom)
+                        ),
+                        padShape
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        brush = Brush.linearGradient(
+                            colors = listOf(LinklyPalette.SpecularRimTopLeft, LinklyPalette.SpecularRimBottomRight)
+                        ),
+                        shape = padShape
+                    )
                     .pointerInput(sensitivity, dragLock) {
                         awaitPointerEventScope {
                             var downTimeMs = 0L
@@ -184,13 +195,13 @@ fun TrackpadScreen(
             ) {
                 Text(
                     text = "Multi-Touch Trackpad",
-                    color = Color(0xFF475569),
+                    color = LinklyPalette.TextMuted,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium
                 )
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -235,11 +246,12 @@ fun TrackpadScreen(
                         dragLock = !dragLock
                         sendMouse(buttons = if (dragLock) buttonMask or 0x01 else buttonMask and 0x01.inv())
                     },
+                    shape = RoundedCornerShape(999.dp),
                     label = { Text(if (dragLock) "Drag: ON" else "Drag", fontSize = 11.sp) }
                 )
                 Text(
                     text = "%.2fx".format(sensitivity),
-                    color = Color(0xFF94A3B8),
+                    color = LinklyPalette.TextSecondary,
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp
                 )
@@ -286,15 +298,23 @@ private fun MouseHoldButton(
         onPressChanged(pressed)
     }
 
+    val shape = RoundedCornerShape(999.dp)
     Button(
         onClick = {},
         interactionSource = interaction,
-        shape = RoundedCornerShape(14.dp),
+        shape = shape,
         colors = ButtonDefaults.buttonColors(
-            containerColor = if (pressed) LinklyPalette.AccentBlue else Color(0xFF152038)
+            containerColor = if (pressed) LinklyPalette.AccentBlue else LinklyPalette.KeycapBg
         ),
-        modifier = modifier.height(50.dp)
+        modifier = modifier
+            .height(50.dp)
+            .border(1.dp, LinklyPalette.SpecularRimTopLeft, shape)
     ) {
-        Text(label, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+        Text(
+            text = label,
+            color = if (pressed) Color.White else LinklyPalette.TextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 13.sp
+        )
     }
 }

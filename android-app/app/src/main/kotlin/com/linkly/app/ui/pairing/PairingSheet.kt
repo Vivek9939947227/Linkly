@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -73,7 +74,7 @@ fun PairingSheet(
     val context = LocalContext.current
     var uriInput by remember { mutableStateOf(savedPairingUri) }
     var pairingCodeInput by remember { mutableStateOf("") }
-    var feedback by remember { mutableStateOf("Active: $currentStatus · TLS 1.2+ SHA-256 Pinning") }
+    var feedback by remember { mutableStateOf("Status: $currentStatus") }
     var isScanning by remember { mutableStateOf(false) }
     var isErrorFeedback by remember { mutableStateOf(false) }
     val hasValidRelay = RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)
@@ -106,8 +107,9 @@ fun PairingSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF0E1629),
-        contentColor = LinklyPalette.TextPrimary
+        containerColor = LinklyPalette.SheetBg,
+        contentColor = LinklyPalette.TextPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
@@ -117,27 +119,34 @@ fun PairingSheet(
         ) {
             Text(
                 text = "Pair Windows PC Agent",
-                fontSize = 18.sp,
+                fontSize = 19.sp,
                 fontWeight = FontWeight.Bold,
                 color = LinklyPalette.TextPrimary
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
+            val statusShape = RoundedCornerShape(999.dp)
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        if (isErrorFeedback) Color(0x2AEF4444) else Color(0x14FFFFFF),
-                        RoundedCornerShape(12.dp)
+                        if (isErrorFeedback) Color(0x2AEF4444) else Color(0x18FFFFFF),
+                        statusShape
                     )
                     .border(
-                        1.dp,
-                        if (isErrorFeedback) Color(0x55EF4444) else Color(0x22FFFFFF),
-                        RoundedCornerShape(12.dp)
+                        width = 1.dp,
+                        brush = Brush.linearGradient(
+                            colors = if (isErrorFeedback) {
+                                listOf(Color(0x66EF4444), Color(0x28EF4444))
+                            } else {
+                                listOf(LinklyPalette.SpecularRimTopLeft, LinklyPalette.SpecularRimBottomRight)
+                            }
+                        ),
+                        shape = statusShape
                     )
-                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 if (isScanning || phase == ConnectionPhase.CONNECTING || phase == ConnectionPhase.RECONNECTING) {
                     CircularProgressIndicator(
@@ -183,11 +192,11 @@ fun PairingSheet(
                         }
                 },
                 enabled = !isScanning,
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(999.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 50.dp)
+                    .heightIn(min = 52.dp)
             ) {
                 if (isScanning) {
                     CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
@@ -204,6 +213,7 @@ fun PairingSheet(
                 onValueChange = { uriInput = it },
                 label = { Text("linkly://pair?... or linkly://remote?... URI") },
                 singleLine = true,
+                shape = RoundedCornerShape(16.dp),
                 modifier = Modifier.fillMaxWidth()
             )
 
@@ -217,7 +227,7 @@ fun PairingSheet(
                         onConnectUsb()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -232,7 +242,7 @@ fun PairingSheet(
                             feedback = "Enter a valid linkly://pair?... or linkly://remote?... URI."
                         }
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A8A)),
                     modifier = Modifier
                         .weight(1f)
@@ -243,7 +253,7 @@ fun PairingSheet(
             }
 
             Spacer(Modifier.height(16.dp))
-            HorizontalDivider(color = Color(0x22FFFFFF))
+            HorizontalDivider(color = Color(0x26FFFFFF))
             Spacer(Modifier.height(14.dp))
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -261,12 +271,12 @@ fun PairingSheet(
                 Text(
                     text = "Relay not configured — open Settings to add your Relay URL (wss://...).",
                     fontSize = 12.sp,
-                    color = Color(0xFFFBBF24)
+                    color = LinklyPalette.WarningAmber
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedButton(
                     onClick = onOpenSettings,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -277,7 +287,7 @@ fun PairingSheet(
                 Text(
                     text = "Relay: $savedRelayUrl",
                     fontSize = 11.sp,
-                    color = Color(0xFF6EE7B7)
+                    color = LinklyPalette.ConnectedEmerald
                 )
                 Spacer(Modifier.height(8.dp))
                 OutlinedTextField(
@@ -285,6 +295,7 @@ fun PairingSheet(
                     onValueChange = { pairingCodeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(8) },
                     label = { Text("8-char PC Pairing Code") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(Modifier.height(10.dp))
@@ -300,7 +311,7 @@ fun PairingSheet(
                             onDismiss()
                         }
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -317,7 +328,7 @@ fun PairingSheet(
                         onSmartAutoFailover()
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(999.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
@@ -338,12 +349,12 @@ fun PairingSheet(
                                 onDisconnect()
                                 onDismiss()
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("Disconnect", color = Color(0xFFFCA5A5))
+                            Text("Disconnect", color = LinklyPalette.ErrorRose)
                         }
                     }
                     if (savedPairingUri.isNotBlank() || hasSavedRemoteSession) {
@@ -354,12 +365,12 @@ fun PairingSheet(
                                 onUnpair()
                                 onDismiss()
                             },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = RoundedCornerShape(999.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         ) {
-                            Text("Unpair PC", color = Color(0xFFFBBF24))
+                            Text("Unpair PC", color = LinklyPalette.WarningAmber)
                         }
                     }
                 }

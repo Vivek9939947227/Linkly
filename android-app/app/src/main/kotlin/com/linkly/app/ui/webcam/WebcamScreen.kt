@@ -123,7 +123,7 @@ fun WebcamScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF070B14))
+            .background(LinklyPalette.ObsidianBg)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -132,7 +132,7 @@ fun WebcamScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0D1424))
+                .background(LinklyPalette.HeaderBarBg)
                 .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -140,15 +140,14 @@ fun WebcamScreen(
                     controller.stop()
                     onBack()
                 }) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = LinklyPalette.TextPrimary)
                 }
                 Column {
-                    Text("Virtual Webcam", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+                    Text("Webcam", color = LinklyPalette.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
                     Text(
-                        text = if (streaming) "TCP $activeSizeLabel @ 20fps · Frames: $framesSent" else "Stream Paused",
-                        color = Color(0xFF34D399),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
+                        text = if (streaming) "Live ($activeSizeLabel)" else "Stream Paused",
+                        color = LinklyPalette.ConnectedEmerald,
+                        fontSize = 11.5.sp
                     )
                 }
             }
@@ -171,7 +170,7 @@ fun WebcamScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0B1120))
+                .background(LinklyPalette.HeaderBarBg)
                 .padding(horizontal = 12.dp, vertical = 6.dp)
         ) {
             FilterChip(

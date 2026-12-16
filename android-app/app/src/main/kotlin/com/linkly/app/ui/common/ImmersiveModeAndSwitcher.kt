@@ -78,8 +78,8 @@ fun CornerQuickSwitcher(
         horizontalArrangement = Arrangement.spacedBy(3.dp),
         modifier = modifier
             .clip(RoundedCornerShape(999.dp))
-            .background(Color(0xC20D1424))
-            .border(1.dp, Color(0x38FFFFFF), RoundedCornerShape(999.dp))
+            .background(LinklyPalette.HeaderBarBg)
+            .border(1.dp, LinklyPalette.SpecularRimTopLeft, RoundedCornerShape(999.dp))
             .padding(horizontal = 5.dp, vertical = 4.dp)
     ) {
         SwitcherIcon(
@@ -105,7 +105,7 @@ fun CornerQuickSwitcher(
                 .padding(horizontal = 2.dp)
                 .width(1.dp)
                 .height(16.dp)
-                .background(Color(0x33FFFFFF))
+                .background(LinklyPalette.DividerColor)
         )
         SwitcherIcon(
             icon = Icons.Rounded.Home,
@@ -134,7 +134,7 @@ private fun SwitcherIcon(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (selected) Color.White else Color(0xFF94A3B8),
+            tint = if (selected) Color.White else LinklyPalette.TextSecondary,
             modifier = Modifier.size(16.dp)
         )
     }

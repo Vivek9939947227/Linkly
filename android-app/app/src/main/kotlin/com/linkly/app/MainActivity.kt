@@ -10,9 +10,11 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
 import androidx.core.content.ContextCompat
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.ui.home.LinklyAppRoot
+import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.app.ui.theme.LinklyTheme
 
 class MainActivity : ComponentActivity() {
@@ -37,11 +39,20 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+            statusBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         setContent {
-            LinklyTheme(darkTheme = true) {
+            val isDark = LinklyPalette.darkMode
+            LaunchedEffect(isDark) {
+                val style = if (isDark) {
+                    SystemBarStyle.dark(Color.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = style, navigationBarStyle = style)
+            }
+            LinklyTheme(darkTheme = isDark) {
                 LinklyAppRoot(transportManager = transportManager)
             }
         }

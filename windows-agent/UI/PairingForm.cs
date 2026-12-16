@@ -7,7 +7,7 @@ namespace LinklyAgent.UI;
 
 public sealed class PairingForm : Form
 {
-    private readonly Label _statusLabel;
+    private readonly LiquidPillBadge _statusBadge;
     private readonly Label _usbLabel;
     private readonly string _pairingUri;
 
@@ -15,28 +15,55 @@ public sealed class PairingForm : Form
     {
         _pairingUri = pairingUri;
         Text = $"Linkly PC Agent — {pcName}";
-        Size = new Size(440, 560);
+        Size = new Size(460, 610);
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = false;
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(11, 15, 25);
-        ForeColor = Color.FromArgb(241, 245, 249);
+        BackColor = LinklyTheme.BgTop;
+        ForeColor = LinklyTheme.TextPrimary;
+        Font = LinklyTheme.UiFont(9.5f);
+        DoubleBuffered = true;
+        Paint += (_, e) => LinklyTheme.PaintAuroraBackdrop(e.Graphics, ClientRectangle);
 
         var title = new Label
         {
             Text = "Pair Android with Linkly",
-            Font = new Font("Segoe UI", 15f, FontStyle.Bold),
+            Font = LinklyTheme.UiFont(16f, FontStyle.Bold),
+            ForeColor = LinklyTheme.TextPrimary,
+            BackColor = Color.Transparent,
             AutoSize = true,
-            Location = new Point(24, 20)
+            Location = new Point(26, 20)
+        };
+        var subtitle = new Label
+        {
+            Text = $"Scan with Linkly on your phone to connect to {pcName}",
+            Font = LinklyTheme.UiFont(9f),
+            ForeColor = LinklyTheme.TextSecondary,
+            BackColor = Color.Transparent,
+            Location = new Point(26, 50),
+            Size = new Size(392, 20)
         };
 
+        var card = new GlassCard
+        {
+            Location = new Point(24, 82),
+            Size = new Size(396, 408),
+            CornerRadius = 22,
+            AccentGlow = true
+        };
+
+        var qrFrame = new Panel
+        {
+            Size = new Size(236, 236),
+            Location = new Point(80, 22),
+            BackColor = Color.White,
+            Padding = new Padding(10)
+        };
         var qrBox = new PictureBox
         {
-            Size = new Size(248, 248),
-            Location = new Point(88, 66),
+            Dock = DockStyle.Fill,
             SizeMode = PictureBoxSizeMode.Zoom,
-            BackColor = Color.White,
-            Padding = new Padding(8)
+            BackColor = Color.White
         };
 
         using (var gen = new QRCodeGenerator())
@@ -45,58 +72,66 @@ public sealed class PairingForm : Form
         {
             qrBox.Image = qrCode.GetGraphic(6, Color.Black, Color.White, true);
         }
+        qrFrame.Controls.Add(qrBox);
 
-        _statusLabel = new Label
+        _statusBadge = new LiquidPillBadge
         {
             Text = initialStatus,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(52, 211, 153),
-            Location = new Point(24, 330),
-            Size = new Size(376, 22)
+            DotColor = LinklyTheme.Emerald,
+            Location = new Point(20, 272),
+            Size = new Size(356, 32)
         };
 
         _usbLabel = new Label
         {
             Text = initialUsb,
-            Font = new Font("Segoe UI", 9f),
-            ForeColor = Color.FromArgb(148, 163, 184),
-            Location = new Point(24, 354),
-            Size = new Size(376, 22)
+            Font = LinklyTheme.UiFont(8.5f),
+            ForeColor = LinklyTheme.TextSecondary,
+            BackColor = Color.Transparent,
+            Location = new Point(22, 312),
+            Size = new Size(352, 20)
         };
 
         var fpLabel = new Label
         {
-            Text = $"TLS 1.2+ SHA-256 Pin:\n{sha256Hex[..32]}\n{sha256Hex[32..]}",
-            Font = new Font("Consolas", 8.5f),
-            ForeColor = Color.FromArgb(148, 163, 184),
-            Location = new Point(24, 386),
-            Size = new Size(376, 54)
+            Text = $"SHA-256 Pin:\n{sha256Hex[..32]}\n{sha256Hex[32..]}",
+            Font = LinklyTheme.MonoFont(8f),
+            ForeColor = LinklyTheme.TextMuted,
+            BackColor = Color.Transparent,
+            Location = new Point(22, 340),
+            Size = new Size(352, 54)
         };
 
-        var copyBtn = new Button
+        card.Controls.AddRange(new Control[] { qrFrame, _statusBadge, _usbLabel, fpLabel });
+
+        var copyBtn = new GlassActionButton
         {
-            Text = "Copy Pairing URI",
-            Location = new Point(24, 456),
-            Size = new Size(376, 38),
-            FlatStyle = FlatStyle.Flat,
-            BackColor = Color.FromArgb(37, 99, 235),
-            ForeColor = Color.White,
-            Font = new Font("Segoe UI", 9.5f, FontStyle.Bold)
+            Text = "Copy Pairing Link",
+            Location = new Point(24, 506),
+            Size = new Size(396, 42),
+            CornerRadius = 21,
+            IsPrimaryAccent = true
         };
-        copyBtn.FlatAppearance.BorderSize = 0;
         copyBtn.Click += (_, _) =>
         {
             Clipboard.SetText(_pairingUri);
-            copyBtn.Text = "Copied linkly://pair URI";
+            copyBtn.Text = "Pairing Link Copied";
         };
 
-        Controls.AddRange(new Control[] { title, qrBox, _statusLabel, _usbLabel, fpLabel, copyBtn });
+        Controls.AddRange(new Control[] { title, subtitle, card, copyBtn });
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        WindowGlassHelper.ApplyBackdrop(this, 0);
     }
 
     public void UpdateStatus(string status)
     {
         if (InvokeRequired) { BeginInvoke(() => UpdateStatus(status)); return; }
-        _statusLabel.Text = status;
+        _statusBadge.Text = status;
+        _statusBadge.Invalidate();
     }
 
     public void UpdateUsbStatus(string usb)
