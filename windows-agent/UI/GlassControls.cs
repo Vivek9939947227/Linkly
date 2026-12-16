@@ -15,6 +15,7 @@ internal static class LinklyTheme
     public static readonly Color GlassFill = Color.FromArgb(22, 30, 48);
     public static readonly Color GlassFillElevated = Color.FromArgb(28, 38, 60);
     public static readonly Color GlassBorder = Color.FromArgb(46, 62, 92);
+    public static readonly Color GlassBorderHover = Color.FromArgb(95, 255, 255, 255);
     public static readonly Color GlassHighlight = Color.FromArgb(66, 86, 122);
     public static readonly Color AccentBlue = Color.FromArgb(59, 130, 246);
     public static readonly Color AccentBlueHover = Color.FromArgb(79, 146, 250);
@@ -168,7 +169,7 @@ internal sealed class GlassNavItem : Control
         Text = text;
         Size = new Size(204, 38);
         Cursor = Cursors.Hand;
-        Font = LinklyTheme.UiFont(9.5f, FontStyle.Medium);
+        Font = LinklyTheme.UiFont(9.5f, FontStyle.Regular);
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.UserPaint |
