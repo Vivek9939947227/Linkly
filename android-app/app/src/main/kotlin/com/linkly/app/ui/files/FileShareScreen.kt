@@ -273,7 +273,7 @@ fun FileShareScreen(
             textContentColor = Color(0xFFCBD5E1),
             title = { Text("File Already Exists") },
             text = {
-                Text(""${prompt.fileName}" (${formatByteSize(prompt.totalBytes)}) already exists in Downloads/Linkly. Choose how to save:")
+                Text("${prompt.fileName} (${formatByteSize(prompt.totalBytes)}) already exists in Downloads/Linkly. Choose how to save:")
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
