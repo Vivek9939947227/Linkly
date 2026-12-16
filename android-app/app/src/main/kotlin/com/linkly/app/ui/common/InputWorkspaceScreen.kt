@@ -53,7 +53,7 @@ import com.linkly.app.ui.home.LinklyRoute
 import com.linkly.app.ui.keyboard.KeyboardScreen
 import com.linkly.app.ui.pen.PenTabletScreen
 import com.linkly.app.ui.theme.LinklyPalette
-import com.linkly.app.ui.touchpad.TrackpadScreen
+import com.linkly.app.ui.trackpad.TrackpadScreen
 import kotlinx.coroutines.launch
 
 private data class WorkspaceTabSpec(
