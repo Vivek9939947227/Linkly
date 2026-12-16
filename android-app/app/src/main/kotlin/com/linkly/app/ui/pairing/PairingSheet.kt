@@ -1,12 +1,16 @@
 package com.linkly.app.ui.pairing
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -16,6 +20,7 @@ import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -28,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.linkly.app.net.ConnectionPhase
 import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.protocol.ParsedLanPairing
 import com.linkly.protocol.RemotePairingParser
@@ -49,6 +56,7 @@ fun parsePairingUri(raw: String): ParsedLanPairing? = RemotePairingParser.parseL
 @Composable
 fun PairingSheet(
     currentStatus: String,
+    phase: ConnectionPhase = ConnectionPhase.DISCONNECTED,
     isActiveOrReconnecting: Boolean = false,
     savedPairingUri: String = "",
     savedRelayUrl: String = "",
@@ -66,6 +74,8 @@ fun PairingSheet(
     var uriInput by remember { mutableStateOf(savedPairingUri) }
     var pairingCodeInput by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf("Active: $currentStatus · TLS 1.2+ SHA-256 Pinning") }
+    var isScanning by remember { mutableStateOf(false) }
+    var isErrorFeedback by remember { mutableStateOf(false) }
     val hasValidRelay = RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)
 
     fun handleRawScannedOrPastedUri(raw: String): Boolean {
@@ -73,6 +83,7 @@ fun PairingSheet(
         if (remoteParsed != null) {
             uriInput = raw
             pairingCodeInput = remoteParsed.code
+            isErrorFeedback = false
             onConnectRemoteCode(
                 remoteParsed.relayUrl,
                 remoteParsed.code,
@@ -85,6 +96,7 @@ fun PairingSheet(
         val lanParsed = RemotePairingParser.parseLanPairingUri(raw)
         if (lanParsed != null) {
             uriInput = raw
+            isErrorFeedback = false
             onConnectWifi(lanParsed)
             onDismiss()
             return true
@@ -110,40 +122,78 @@ fun PairingSheet(
                 color = LinklyPalette.TextPrimary
             )
             Spacer(Modifier.height(6.dp))
-            Text(
-                text = feedback,
-                fontSize = 12.sp,
-                color = LinklyPalette.TextSecondary
-            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        if (isErrorFeedback) Color(0x2AEF4444) else Color(0x14FFFFFF),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .border(
+                        1.dp,
+                        if (isErrorFeedback) Color(0x55EF4444) else Color(0x22FFFFFF),
+                        RoundedCornerShape(12.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 10.dp)
+            ) {
+                if (isScanning || phase == ConnectionPhase.CONNECTING || phase == ConnectionPhase.RECONNECTING) {
+                    CircularProgressIndicator(
+                        color = LinklyPalette.AccentCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+                Text(
+                    text = feedback,
+                    fontSize = 12.sp,
+                    color = if (isErrorFeedback) Color(0xFFFCA5A5) else LinklyPalette.TextSecondary
+                )
+            }
 
             Spacer(Modifier.height(14.dp))
             Button(
                 onClick = {
+                    isScanning = true
+                    isErrorFeedback = false
                     val options = GmsBarcodeScannerOptions.Builder()
                         .setBarcodeFormats(Barcode.FORMAT_QR_CODE)
                         .build()
                     GmsBarcodeScanning.getClient(context, options)
                         .startScan()
                         .addOnSuccessListener { barcode ->
+                            isScanning = false
                             val raw = barcode.rawValue.orEmpty()
                             if (!handleRawScannedOrPastedUri(raw)) {
+                                isErrorFeedback = true
                                 feedback = "QR scanned, but it is not a Linkly pair or remote URI."
                             }
                         }
                         .addOnCanceledListener {
+                            isScanning = false
+                            isErrorFeedback = false
                             feedback = "QR scan canceled."
                         }
                         .addOnFailureListener { e ->
+                            isScanning = false
+                            isErrorFeedback = true
                             feedback = "QR scanner unavailable (${e.localizedMessage ?: "paste URI or code below"})."
                         }
                 },
-                shape = RoundedCornerShape(14.dp),
+                enabled = !isScanning,
+                shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp)
+                    .heightIn(min = 50.dp)
             ) {
-                Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = Color.White)
+                if (isScanning) {
+                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                } else {
+                    Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = Color.White)
+                }
                 Spacer(Modifier.width(8.dp))
                 Text("Scan PC QR Code (LAN or Remote)", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
@@ -168,7 +218,9 @@ fun PairingSheet(
                         onDismiss()
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Connect USB", color = LinklyPalette.TextPrimary)
                 }
@@ -176,12 +228,15 @@ fun PairingSheet(
                 Button(
                     onClick = {
                         if (!handleRawScannedOrPastedUri(uriInput)) {
+                            isErrorFeedback = true
                             feedback = "Enter a valid linkly://pair?... or linkly://remote?... URI."
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A8A)),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Connect URI", color = Color.White)
                 }
@@ -191,7 +246,7 @@ fun PairingSheet(
             HorizontalDivider(color = Color(0x22FFFFFF))
             Spacer(Modifier.height(14.dp))
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Rounded.Public, contentDescription = null, tint = LinklyPalette.AccentCyan)
                 Text(
                     text = "Worldwide Relay · Enter Pairing Code",
@@ -212,7 +267,9 @@ fun PairingSheet(
                 OutlinedButton(
                     onClick = onOpenSettings,
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Open Settings to Configure Relay", color = LinklyPalette.TextPrimary)
                 }
@@ -235,15 +292,19 @@ fun PairingSheet(
                     onClick = {
                         val cleanCode = pairingCodeInput.trim().uppercase()
                         if (cleanCode.length < 6) {
+                            isErrorFeedback = true
                             feedback = "Enter the 8-character pairing code shown in Windows Agent."
                         } else {
+                            isErrorFeedback = false
                             onConnectRemoteCode(savedRelayUrl, cleanCode, "", "Remote PC")
                             onDismiss()
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Request Remote Approval", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
@@ -257,7 +318,9 @@ fun PairingSheet(
                         onDismiss()
                     },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                 ) {
                     Text("Smart Connect (USB → Wi-Fi → Remote)", color = LinklyPalette.AccentCyan)
                 }
@@ -276,7 +339,9 @@ fun PairingSheet(
                                 onDismiss()
                             },
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Disconnect", color = Color(0xFFFCA5A5))
                         }
@@ -290,7 +355,9 @@ fun PairingSheet(
                                 onDismiss()
                             },
                             shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
                         ) {
                             Text("Unpair PC", color = Color(0xFFFBBF24))
                         }

@@ -1,5 +1,8 @@
 package com.linkly.app.ui.common
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -12,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -89,11 +93,16 @@ fun InputWorkspaceScreen(
         scope.launch { pagerState.animateScrollToPage(targetPage) }
     }
 
-    val statusDotColor = when (transportState.phase) {
+    val targetStatusColor = when (transportState.phase) {
         ConnectionPhase.CONNECTED -> LinklyPalette.ConnectedEmerald
         ConnectionPhase.CONNECTING, ConnectionPhase.RECONNECTING -> Color(0xFFFBBF24)
         ConnectionPhase.DISCONNECTED -> Color(0xFFF87171)
     }
+    val statusDotColor by animateColorAsState(
+        targetValue = targetStatusColor,
+        animationSpec = tween(250),
+        label = "workspaceStatusDot"
+    )
 
     Column(
         modifier = Modifier
@@ -106,7 +115,7 @@ fun InputWorkspaceScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             modifier = Modifier
                 .fillMaxWidth()
-                .background(Color(0xFF0A1121))
+                .background(Color(0xF00A1121))
                 .border(1.dp, Color(0x1EFFFFFF))
                 .pointerInput(pagerState.currentPage) {
                     detectHorizontalDragGestures(
@@ -131,7 +140,7 @@ fun InputWorkspaceScreen(
                         transportManager.sendReleaseAll()
                         onBackHome()
                     },
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Rounded.Home, contentDescription = "Home", tint = Color.White, modifier = Modifier.size(20.dp))
                 }
@@ -144,7 +153,7 @@ fun InputWorkspaceScreen(
                 )
             }
 
-            // Accessible tappable tabs + subtle dots
+            // Accessible tappable tabs + smooth animated indicators
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -156,16 +165,22 @@ fun InputWorkspaceScreen(
                 ) {
                     WORKSPACE_TABS.forEachIndexed { idx, spec ->
                         val active = pagerState.currentPage == idx
+                        val pillBg by animateColorAsState(
+                            targetValue = if (active) LinklyPalette.AccentBlue else Color.Transparent,
+                            animationSpec = tween(200),
+                            label = "workspaceTabBg"
+                        )
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(if (active) LinklyPalette.AccentBlue else Color.Transparent)
+                                .background(pillBg)
+                                .heightIn(min = 38.dp)
                                 .clickable(role = Role.Tab) {
                                     scope.launch { pagerState.animateScrollToPage(idx) }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 5.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
                         ) {
                             Icon(
                                 imageVector = spec.icon,
@@ -186,11 +201,21 @@ fun InputWorkspaceScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     WORKSPACE_TABS.indices.forEach { idx ->
                         val active = pagerState.currentPage == idx
+                        val dotWidth by animateDpAsState(
+                            targetValue = if (active) 16.dp else 5.dp,
+                            animationSpec = tween(200),
+                            label = "workspaceDotWidth"
+                        )
+                        val dotColor by animateColorAsState(
+                            targetValue = if (active) LinklyPalette.AccentBlue else Color(0xFF334155),
+                            animationSpec = tween(200),
+                            label = "workspaceDotColor"
+                        )
                         Box(
                             modifier = Modifier
-                                .size(width = if (active) 14.dp else 5.dp, height = 4.dp)
+                                .size(width = dotWidth, height = 4.dp)
                                 .clip(CircleShape)
-                                .background(if (active) LinklyPalette.AccentBlue else Color(0xFF334155))
+                                .background(dotColor)
                         )
                     }
                 }

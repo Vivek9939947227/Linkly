@@ -8,17 +8,20 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -66,6 +69,7 @@ import com.linkly.app.net.LatencySnapshot
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.net.OverwriteChoice
 import com.linkly.app.net.TransferDirection
+import com.linkly.app.ui.glass.GlassCard
 import com.linkly.app.ui.hud.LatencyHudOverlay
 import com.linkly.app.ui.theme.LinklyPalette
 import java.text.SimpleDateFormat
@@ -113,118 +117,145 @@ fun FileShareScreen(
         }
     }
 
-    Column(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(LinklyPalette.ObsidianBg)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = onBack) {
-                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
-                }
-                Column {
-                    Text("File Share", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                    Text(
-                        text = if (transportState.connected) {
-                            "Connected · 64 KB Reliable TCP · SHA-256"
-                        } else {
-                            "Connect to Windows PC to transfer files"
-                        },
-                        color = if (transportState.connected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 11.sp
-                    )
-                }
-            }
-        }
+        val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 14.dp
 
-        if (showLatencyHud) {
-            Spacer(Modifier.height(6.dp))
-            LatencyHudOverlay(snapshot = latency)
-        }
-
-        Spacer(Modifier.height(10.dp))
-
-        Button(
-            onClick = { filePicker.launch(arrayOf("*/*")) },
-            enabled = transportState.connected,
-            shape = RoundedCornerShape(16.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = LinklyPalette.AccentBlue,
-                disabledContainerColor = Color(0xFF1E293B)
-            ),
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(50.dp)
-        ) {
-            Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = Color.White)
-            Spacer(Modifier.size(8.dp))
-            Text("Send Files to PC", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        Column(
-            verticalArrangement = Arrangement.spacedBy(3.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0E172A), RoundedCornerShape(14.dp))
-                .border(1.dp, Color(0x22FFFFFF), RoundedCornerShape(14.dp))
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-        ) {
-            Text(
-                text = "Phone → PC saves to: Downloads\\Linkly Received",
-                color = Color(0xFF93C5FD),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
-            )
-            Text(
-                text = "PC → Phone saves to: Downloads/Linkly (SHA-256 checked)",
-                color = Color(0xFF94A3B8),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 11.sp
-            )
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(FileTab.entries) { tab ->
-                FilterChip(
-                    selected = activeTab == tab,
-                    onClick = { activeTab = tab },
-                    label = { Text(tab.label, fontSize = 12.sp) }
-                )
-            }
-        }
-
-        Spacer(Modifier.height(8.dp))
-
-        if (filteredTransfers.isEmpty()) {
-            Box(
-                contentAlignment = Alignment.Center,
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .background(Color(0xFF0B1220), RoundedCornerShape(18.dp))
-                    .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(18.dp))
-                    .padding(24.dp)
+                    .widthIn(max = 720.dp)
+                    .fillMaxSize()
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .padding(horizontal = horizontalPad, vertical = 10.dp)
             ) {
-                Text(
-                    text = "No transfers in ${activeTab.label}. Tap 'Send Files to PC' or drop files onto the Linkly Windows Dashboard.",
-                    color = Color(0xFF64748B),
-                    fontSize = 13.sp
-                )
-            }
-        } else {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier.size(48.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                        }
+                        Column {
+                            Text("File Share", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
+                            Text(
+                                text = if (transportState.connected) {
+                                    "Connected · 64 KB Reliable TCP · SHA-256"
+                                } else {
+                                    "Disconnected — connect PC to send or receive"
+                                },
+                                color = if (transportState.connected) Color(0xFF4ADE80) else Color(0xFFFBBF24),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp
+                            )
+                        }
+                    }
+                }
+
+                if (showLatencyHud) {
+                    Spacer(Modifier.height(6.dp))
+                    LatencyHudOverlay(snapshot = latency)
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                Button(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    enabled = transportState.connected,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = LinklyPalette.AccentBlue,
+                        disabledContainerColor = Color(0xFF1E293B)
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                ) {
+                    Icon(Icons.Rounded.UploadFile, contentDescription = null, tint = Color.White)
+                    Spacer(Modifier.size(8.dp))
+                    Text("Send Files to PC", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                GlassCard(
+                    blurEnabled = false,
+                    cornerRadius = 16.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
+                        Text(
+                            text = "Phone → PC saves to: Downloads\\Linkly Received",
+                            color = Color(0xFF93C5FD),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                        Text(
+                            text = "PC → Phone saves to: Downloads/Linkly (SHA-256 checked)",
+                            color = Color(0xFF94A3B8),
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 11.sp
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(FileTab.entries) { tab ->
+                        FilterChip(
+                            selected = activeTab == tab,
+                            onClick = { activeTab = tab },
+                            label = { Text(tab.label, fontSize = 12.sp) },
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(10.dp))
+
+                if (filteredTransfers.isEmpty()) {
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .background(Color(0xFF0B1220), RoundedCornerShape(18.dp))
+                            .border(1.dp, Color(0x1FFFFFFF), RoundedCornerShape(18.dp))
+                            .padding(24.dp)
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = if (!transportState.connected) {
+                                    "Connect your Windows PC first to transfer files."
+                                } else {
+                                    "No transfers in ${activeTab.label}."
+                                },
+                                color = LinklyPalette.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                text = "Tap 'Send Files to PC' or drop files onto the Linkly Windows Dashboard.",
+                                color = Color(0xFF94A3B8),
+                                fontSize = 12.sp
+                            )
+                        }
+                    }
+                } else {
             LazyColumn(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
@@ -261,6 +292,8 @@ fun FileShareScreen(
                         }
                     )
                 }
+            }
+        }
             }
         }
     }
