@@ -83,6 +83,13 @@ public readonly record struct PacketHeader(
     ushort PayloadLen
 );
 
+public readonly record struct RemotePairingInfo(
+    string RelayUrl,
+    string Code,
+    string FingerprintSha256,
+    string PcName
+);
+
 public static class WireCodec
 {
     public const ushort Magic = 0x5043;
@@ -487,6 +494,64 @@ public static class WireCodec
         long leg2 = DiffU32Us(t3, t4);
         return (int)((leg1 + leg2) / 2L);
     }
+
+    public static bool IsValidRelayWebSocketUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (string.Equals(uri.Scheme, "wss", StringComparison.OrdinalIgnoreCase))
+            return !string.IsNullOrWhiteSpace(uri.Host);
+        if (string.Equals(uri.Scheme, "ws", StringComparison.OrdinalIgnoreCase))
+            return uri.IsLoopback;
+        return false;
+    }
+
+    public static string BuildRemotePairingUri(string relayUrl, string code, string fingerprintSha256Hex, string pcName)
+    {
+        string cleanCode = (code ?? "").Trim().ToUpperInvariant();
+        string cleanFp = (fingerprintSha256Hex ?? "").Trim().ToLowerInvariant();
+        return $"linkly://remote?relay={Uri.EscapeDataString(relayUrl.Trim())}&code={Uri.EscapeDataString(cleanCode)}&fp={Uri.EscapeDataString(cleanFp)}&name={Uri.EscapeDataString(pcName ?? "Windows PC")}";
+    }
+
+    public static bool TryParseRemotePairingUri(string? raw, out RemotePairingInfo info)
+    {
+        info = default;
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        if (!Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "linkly", StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(uri.Host, "remote", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        string relay = "";
+        string code = "";
+        string fp = "";
+        string name = "Windows PC";
+        string query = uri.Query.TrimStart('?');
+        foreach (string part in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = part.IndexOf('=');
+            string k = eq >= 0 ? Uri.UnescapeDataString(part[..eq]) : Uri.UnescapeDataString(part);
+            string v = eq >= 0 ? Uri.UnescapeDataString(part[(eq + 1)..]) : "";
+            switch (k)
+            {
+                case "relay": relay = v.Trim(); break;
+                case "code": code = v.Trim().ToUpperInvariant(); break;
+                case "fp": fp = v.Trim().ToLowerInvariant(); break;
+                case "name": if (!string.IsNullOrWhiteSpace(v)) name = v; break;
+            }
+        }
+
+        if (!IsValidRelayWebSocketUrl(relay)) return false;
+        if (code.Length is < 6 or > 12) return false;
+        if (fp.Length < 32) return false;
+
+        info = new RemotePairingInfo(relay, code, fp, name);
+        return true;
+    }
+
+    public static bool IsRemoteCodeExpired(long expiresAtUtcMs, long nowUtcMs) => nowUtcMs >= expiresAtUtcMs;
 }
 
 public sealed class ReplayWindow

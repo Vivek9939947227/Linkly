@@ -25,6 +25,8 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.CameraAlt
@@ -32,6 +34,7 @@ import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Keyboard
 import androidx.compose.material.icons.rounded.LinkOff
 import androidx.compose.material.icons.rounded.Mouse
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.UploadFile
@@ -43,6 +46,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -76,6 +80,7 @@ import com.linkly.app.ui.hud.LatencyHudOverlay
 import com.linkly.app.ui.pairing.PairingSheet
 import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.app.ui.webcam.WebcamScreen
+import com.linkly.protocol.RemotePairingParser
 
 enum class LinklyRoute(val title: String, val subtitle: String, val icon: ImageVector) {
     PEN("Pen / Pan-Pad", "Full-screen low-latency ink & zone", Icons.Rounded.Draw),
@@ -83,7 +88,7 @@ enum class LinklyRoute(val title: String, val subtitle: String, val icon: ImageV
     MOUSE("Mouse / Trackpad", "Full-screen multi-touch", Icons.Rounded.Mouse),
     FILES("File Share", "SHA-256 Pause/Resume transfer", Icons.Rounded.UploadFile),
     WEBCAM("Webcam", "Camera2 virtual feed", Icons.Rounded.CameraAlt),
-    SETTINGS("Settings", "Glass, transport & HUD", Icons.Rounded.Settings)
+    SETTINGS("Settings", "Relay URL, glass & failover", Icons.Rounded.Settings)
 }
 
 @Composable
@@ -119,7 +124,7 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
             LinklyHomeContent(
                 transportLabel = transportState.statusLabel,
                 phase = transportState.phase,
-                isWifi = transportState.mode == TransportMode.WIFI_UDP,
+                mode = transportState.mode,
                 latency = transportState.latency,
                 showLatencyHud = showLatencyHud,
                 blurEnabled = policy.blurEnabled,
@@ -166,6 +171,10 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
                 policyReason = policy.reason,
                 latency = transportState.latency,
                 phase = transportState.phase,
+                savedRelayUrl = transportManager.getRelayUrl(),
+                hasRemoteTrust = transportManager.hasSavedRemoteCredentials(),
+                onSaveRelayUrl = { url -> transportManager.setRelayUrl(url) },
+                onSmartAutoFailover = { transportManager.connectSmartAutoFailover() },
                 onToggleBlur = { enabled ->
                     blurPref = if (enabled) BlurPreference.AUTO else BlurPreference.OFF
                 },
@@ -181,9 +190,19 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
                 currentStatus = transportState.statusLabel,
                 isActiveOrReconnecting = transportState.phase != ConnectionPhase.DISCONNECTED,
                 savedPairingUri = transportManager.getSavedPairingUri(),
+                savedRelayUrl = transportManager.getRelayUrl(),
+                hasSavedRemoteSession = transportManager.hasSavedRemoteCredentials(),
                 onConnectUsb = { transportManager.connectUsbAdbReverse() },
                 onConnectWifi = { info ->
                     transportManager.connectWifi(info.host, info.port, info.fingerprintSha256, info.pcName)
+                },
+                onConnectRemoteCode = { relayUrl, code, expectedFp, pcName ->
+                    transportManager.connectRemoteWithCode(relayUrl, code, expectedFp, pcName)
+                },
+                onSmartAutoFailover = { transportManager.connectSmartAutoFailover() },
+                onOpenSettings = {
+                    showPairingSheet = false
+                    activeRoute = LinklyRoute.SETTINGS
                 },
                 onDisconnect = { transportManager.disconnectByUser() },
                 onUnpair = { transportManager.unpair() },
@@ -197,7 +216,7 @@ fun LinklyAppRoot(transportManager: LinklyTransportManager) {
 private fun LinklyHomeContent(
     transportLabel: String,
     phase: ConnectionPhase,
-    isWifi: Boolean,
+    mode: TransportMode,
     latency: LatencySnapshot,
     showLatencyHud: Boolean,
     blurEnabled: Boolean,
@@ -215,6 +234,11 @@ private fun LinklyHomeContent(
         ConnectionPhase.CONNECTED -> LinklyPalette.ConnectedEmerald
         ConnectionPhase.RECONNECTING, ConnectionPhase.CONNECTING -> Color(0xFFFBBF24)
         ConnectionPhase.DISCONNECTED -> Color(0xFF94A3B8)
+    }
+    val transportIcon = when (mode) {
+        TransportMode.USB_TCP -> Icons.Rounded.Usb
+        TransportMode.WIFI_UDP -> Icons.Rounded.Wifi
+        TransportMode.REMOTE_WSS -> Icons.Rounded.Public
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -261,7 +285,7 @@ private fun LinklyHomeContent(
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Icon(
-                                    imageVector = if (isWifi) Icons.Rounded.Wifi else Icons.Rounded.Usb,
+                                    imageVector = transportIcon,
                                     contentDescription = null,
                                     tint = LinklyPalette.AccentCyan,
                                     modifier = Modifier.size(15.dp)
@@ -433,15 +457,31 @@ private fun FeatureShellScreen(
     policyReason: String,
     latency: LatencySnapshot,
     phase: ConnectionPhase,
+    savedRelayUrl: String,
+    hasRemoteTrust: Boolean,
+    onSaveRelayUrl: (String) -> Boolean,
+    onSmartAutoFailover: () -> Unit,
     onToggleBlur: (Boolean) -> Unit,
     onToggleHud: (Boolean) -> Unit,
     onSendPing: () -> Unit,
     onDisconnect: () -> Unit,
     onBack: () -> Unit
 ) {
+    var relayDraft by remember(savedRelayUrl) { mutableStateOf(savedRelayUrl) }
+    var relayMsg by remember(savedRelayUrl) {
+        mutableStateOf(
+            if (RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)) {
+                "Relay URL configured (ECDH + AES-128-GCM E2E)."
+            } else {
+                "Relay not configured — deploy relay-server/ & save wss:// URL."
+            }
+        )
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(20.dp)
@@ -487,6 +527,65 @@ private fun FeatureShellScreen(
                 )
 
                 if (route == LinklyRoute.SETTINGS) {
+                    Spacer(Modifier.height(16.dp))
+                    Text(
+                        text = "Worldwide Relay Server (WSS)",
+                        color = LinklyPalette.TextPrimary,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 14.sp
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    Text(
+                        text = relayMsg,
+                        color = if (RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)) {
+                            Color(0xFF6EE7B7)
+                        } else {
+                            Color(0xFFFBBF24)
+                        },
+                        fontSize = 12.sp
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    OutlinedTextField(
+                        value = relayDraft,
+                        onValueChange = { relayDraft = it },
+                        label = { Text("Relay URL (e.g. wss://your-relay.onrender.com)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = {
+                                val cleaned = relayDraft.trim()
+                                val saved = onSaveRelayUrl(cleaned)
+                                relayMsg = if (cleaned.isEmpty()) {
+                                    "Relay URL cleared (not configured)."
+                                } else if (saved) {
+                                    "Saved Relay URL: $cleaned"
+                                } else {
+                                    "Invalid URL — must start with wss:// (or ws://localhost)."
+                                }
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = LinklyPalette.AccentBlue),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Save Relay URL", color = Color.White, fontSize = 12.sp)
+                        }
+                        if (hasRemoteTrust || savedRelayUrl.isNotBlank()) {
+                            OutlinedButton(
+                                onClick = onSmartAutoFailover,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Auto-Failover", color = LinklyPalette.TextPrimary, fontSize = 12.sp)
+                            }
+                        }
+                    }
+
                     Spacer(Modifier.height(16.dp))
                     Row(
                         verticalAlignment = Alignment.CenterVertically,

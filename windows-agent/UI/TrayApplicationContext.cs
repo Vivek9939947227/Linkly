@@ -15,6 +15,7 @@ public sealed class TrayApplicationContext : ApplicationContext
     private readonly NotifyIcon _trayIcon;
     private readonly InputDispatcher _input;
     private readonly TlsPairingServer _tlsServer;
+    private readonly RemoteRelayClient _remoteRelay;
     private readonly UdpDataServer _udpServer;
     private readonly AdbReverseWatcher _adbWatcher;
     private readonly MainDashboardForm _dashboardForm;
@@ -31,10 +32,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         _showEvent = showEvent;
         _input = new InputDispatcher();
         _tlsServer = new TlsPairingServer(_input);
+        _remoteRelay = new RemoteRelayClient(_tlsServer);
         _udpServer = new UdpDataServer(TlsPairingServer.UdpDataPort, _input);
         _adbWatcher = new AdbReverseWatcher(TlsPairingServer.ControlPort);
 
-        _dashboardForm = new MainDashboardForm(_tlsServer, _input, _adbWatcher.LatestStatus, ShowWebcamWindow);
+        _dashboardForm = new MainDashboardForm(_tlsServer, _remoteRelay, _input, _adbWatcher.LatestStatus, ShowWebcamWindow);
 
         _statusItem = new ToolStripMenuItem($"Listening on {_tlsServer.SelectedLanIp}:{TlsPairingServer.ControlPort}") { Enabled = false };
         _usbItem = new ToolStripMenuItem(_adbWatcher.LatestStatus) { Enabled = false };
@@ -72,6 +74,11 @@ public sealed class TrayApplicationContext : ApplicationContext
         _tlsServer.FileTransferUpdated += status => _dashboardForm.UpdateFileTransfer(status);
         _tlsServer.PacketLogged += (cat, detail) => _dashboardForm.RecordPacketEvent(cat, detail);
         _udpServer.PacketLogged += (cat, detail) => _dashboardForm.RecordPacketEvent(cat, detail);
+        _remoteRelay.RelayStatusChanged += (st, online) => _dashboardForm.UpdateRelayStatus(st, online);
+        _remoteRelay.PairingCodeUpdated += (code, exp) => _dashboardForm.UpdateRemotePairingCode(code, exp);
+        _remoteRelay.ApprovalRequested += req => _dashboardForm.PromptRemoteApproval(req);
+        _remoteRelay.DevicesUpdated += devs => _dashboardForm.RefreshTrustedDevices(devs);
+        _remoteRelay.PacketLogged += (cat, detail) => _dashboardForm.RecordPacketEvent(cat, detail);
         _input.Pen.BackendChanged += backend => _dashboardForm.UpdatePenBackend(backend);
 
         _tlsServer.WebcamFrameReceived += (header, jpeg) =>
@@ -99,6 +106,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _tlsServer.Start();
         _udpServer.Start();
         _adbWatcher.Start();
+        _remoteRelay.Start();
 
         _dashboardForm.ShowAndFocus();
     }
@@ -155,6 +163,7 @@ public sealed class TrayApplicationContext : ApplicationContext
         _dashboardForm.AllowExit = true;
         _dashboardForm.Close();
         _webcamForm?.Close();
+        _remoteRelay.Dispose();
         _adbWatcher.Dispose();
         _udpServer.Dispose();
         _tlsServer.Dispose();

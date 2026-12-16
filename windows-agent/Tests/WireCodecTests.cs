@@ -153,4 +153,21 @@ public sealed class WireCodecTests
         Assert.Equal(128_000UL, meta.ResumeOffset);
         Assert.Equal((byte)1, meta.CollisionPolicy);
     }
+
+    [Fact]
+    public void RemotePairingUriRoundTripsAndRejectsNonWss()
+    {
+        string fp = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        string uri = WireCodec.BuildRemotePairingUri("wss://relay.linkly.example", "k7m9p4r2", fp, "Studio PC");
+        Assert.True(WireCodec.TryParseRemotePairingUri(uri, out var info));
+        Assert.Equal("wss://relay.linkly.example", info.RelayUrl);
+        Assert.Equal("K7M9P4R2", info.Code);
+        Assert.Equal(fp, info.FingerprintSha256);
+        Assert.Equal("Studio PC", info.PcName);
+
+        Assert.False(WireCodec.IsValidRelayWebSocketUrl("ws://public-host.example:8080"));
+        Assert.True(WireCodec.IsValidRelayWebSocketUrl("ws://127.0.0.1:8080"));
+        Assert.True(WireCodec.IsRemoteCodeExpired(1000, 1000));
+        Assert.False(WireCodec.IsRemoteCodeExpired(2000, 1000));
+    }
 }

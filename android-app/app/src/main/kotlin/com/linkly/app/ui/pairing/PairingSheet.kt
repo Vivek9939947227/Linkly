@@ -1,6 +1,5 @@
 package com.linkly.app.ui.pairing
 
-import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -9,12 +8,16 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -35,23 +38,12 @@ import com.google.mlkit.vision.barcode.common.Barcode
 import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
 import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.linkly.app.ui.theme.LinklyPalette
+import com.linkly.protocol.ParsedLanPairing
+import com.linkly.protocol.RemotePairingParser
 
-data class ParsedPairingInfo(
-    val host: String,
-    val port: Int,
-    val fingerprintSha256: String,
-    val pcName: String
-)
+typealias ParsedPairingInfo = ParsedLanPairing
 
-fun parsePairingUri(raw: String): ParsedPairingInfo? {
-    val uri = runCatching { Uri.parse(raw.trim()) }.getOrNull() ?: return null
-    if (uri.scheme != "linkly" || uri.host != "pair") return null
-    val host = uri.getQueryParameter("host")?.takeIf { it.isNotBlank() } ?: return null
-    val port = uri.getQueryParameter("port")?.toIntOrNull() ?: 48200
-    val fp = uri.getQueryParameter("fp")?.takeIf { it.length >= 32 } ?: return null
-    val name = uri.getQueryParameter("name") ?: "Windows PC"
-    return ParsedPairingInfo(host, port, fp, name)
-}
+fun parsePairingUri(raw: String): ParsedLanPairing? = RemotePairingParser.parseLanPairingUri(raw)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -59,15 +51,46 @@ fun PairingSheet(
     currentStatus: String,
     isActiveOrReconnecting: Boolean = false,
     savedPairingUri: String = "",
+    savedRelayUrl: String = "",
+    hasSavedRemoteSession: Boolean = false,
     onConnectUsb: () -> Unit,
-    onConnectWifi: (ParsedPairingInfo) -> Unit,
+    onConnectWifi: (ParsedLanPairing) -> Unit,
+    onConnectRemoteCode: (relayUrl: String, code: String, expectedFp: String, pcName: String) -> Unit = { _, _, _, _ -> },
+    onSmartAutoFailover: () -> Unit = {},
+    onOpenSettings: () -> Unit = {},
     onDisconnect: () -> Unit = {},
     onUnpair: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     var uriInput by remember { mutableStateOf(savedPairingUri) }
+    var pairingCodeInput by remember { mutableStateOf("") }
     var feedback by remember { mutableStateOf("Active: $currentStatus · TLS 1.2+ SHA-256 Pinning") }
+    val hasValidRelay = RemotePairingParser.isValidRelayWebSocketUrl(savedRelayUrl)
+
+    fun handleRawScannedOrPastedUri(raw: String): Boolean {
+        val remoteParsed = RemotePairingParser.parseRemotePairingUri(raw)
+        if (remoteParsed != null) {
+            uriInput = raw
+            pairingCodeInput = remoteParsed.code
+            onConnectRemoteCode(
+                remoteParsed.relayUrl,
+                remoteParsed.code,
+                remoteParsed.fingerprintSha256,
+                remoteParsed.pcName
+            )
+            onDismiss()
+            return true
+        }
+        val lanParsed = RemotePairingParser.parseLanPairingUri(raw)
+        if (lanParsed != null) {
+            uriInput = raw
+            onConnectWifi(lanParsed)
+            onDismiss()
+            return true
+        }
+        return false
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -77,6 +100,7 @@ fun PairingSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
             Text(
@@ -102,20 +126,15 @@ fun PairingSheet(
                         .startScan()
                         .addOnSuccessListener { barcode ->
                             val raw = barcode.rawValue.orEmpty()
-                            val parsed = parsePairingUri(raw)
-                            if (parsed != null) {
-                                uriInput = raw
-                                onConnectWifi(parsed)
-                                onDismiss()
-                            } else {
-                                feedback = "QR scanned, but it is not a Linkly pairing code."
+                            if (!handleRawScannedOrPastedUri(raw)) {
+                                feedback = "QR scanned, but it is not a Linkly pair or remote URI."
                             }
                         }
                         .addOnCanceledListener {
                             feedback = "QR scan canceled."
                         }
                         .addOnFailureListener { e ->
-                            feedback = "QR scanner unavailable (${e.localizedMessage ?: "paste URI below"})."
+                            feedback = "QR scanner unavailable (${e.localizedMessage ?: "paste URI or code below"})."
                         }
                 },
                 shape = RoundedCornerShape(14.dp),
@@ -126,19 +145,19 @@ fun PairingSheet(
             ) {
                 Icon(Icons.Rounded.QrCodeScanner, contentDescription = null, tint = Color.White)
                 Spacer(Modifier.width(8.dp))
-                Text("Scan PC QR Code", color = Color.White, fontWeight = FontWeight.SemiBold)
+                Text("Scan PC QR Code (LAN or Remote)", color = Color.White, fontWeight = FontWeight.SemiBold)
             }
 
             Spacer(Modifier.height(14.dp))
             OutlinedTextField(
                 value = uriInput,
                 onValueChange = { uriInput = it },
-                label = { Text("Manual backup: linkly://pair?... URI") },
+                label = { Text("linkly://pair?... or linkly://remote?... URI") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Spacer(Modifier.height(14.dp))
+            Spacer(Modifier.height(12.dp))
             Row(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxWidth()
@@ -156,23 +175,95 @@ fun PairingSheet(
 
                 Button(
                     onClick = {
-                        val parsed = parsePairingUri(uriInput)
-                        if (parsed != null) {
-                            onConnectWifi(parsed)
-                            onDismiss()
-                        } else {
-                            feedback = "Enter a valid linkly://pair?host=...&fp=... URI or tap Scan PC QR Code."
+                        if (!handleRawScannedOrPastedUri(uriInput)) {
+                            feedback = "Enter a valid linkly://pair?... or linkly://remote?... URI."
                         }
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF1E3A8A)),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("Pair Wi-Fi", color = Color.White)
+                    Text("Connect URI", color = Color.White)
                 }
             }
 
-            if (isActiveOrReconnecting || savedPairingUri.isNotBlank()) {
+            Spacer(Modifier.height(16.dp))
+            HorizontalDivider(color = Color(0x22FFFFFF))
+            Spacer(Modifier.height(14.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Rounded.Public, contentDescription = null, tint = LinklyPalette.AccentCyan)
+                Text(
+                    text = "Worldwide Relay · Enter Pairing Code",
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = LinklyPalette.TextPrimary
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+
+            if (!hasValidRelay) {
+                Text(
+                    text = "Relay not configured — open Settings to add your Relay URL (wss://...).",
+                    fontSize = 12.sp,
+                    color = Color(0xFFFBBF24)
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onOpenSettings,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open Settings to Configure Relay", color = LinklyPalette.TextPrimary)
+                }
+            } else {
+                Text(
+                    text = "Relay: $savedRelayUrl",
+                    fontSize = 11.sp,
+                    color = Color(0xFF6EE7B7)
+                )
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = pairingCodeInput,
+                    onValueChange = { pairingCodeInput = it.uppercase().filter { ch -> ch.isLetterOrDigit() }.take(8) },
+                    label = { Text("8-char PC Pairing Code") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        val cleanCode = pairingCodeInput.trim().uppercase()
+                        if (cleanCode.length < 6) {
+                            feedback = "Enter the 8-character pairing code shown in Windows Agent."
+                        } else {
+                            onConnectRemoteCode(savedRelayUrl, cleanCode, "", "Remote PC")
+                            onDismiss()
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0E7490)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Request Remote Approval", color = Color.White, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            if (hasSavedRemoteSession || savedPairingUri.isNotBlank()) {
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(
+                    onClick = {
+                        onSmartAutoFailover()
+                        onDismiss()
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Smart Connect (USB → Wi-Fi → Remote)", color = LinklyPalette.AccentCyan)
+                }
+            }
+
+            if (isActiveOrReconnecting || savedPairingUri.isNotBlank() || hasSavedRemoteSession) {
                 Spacer(Modifier.height(10.dp))
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -190,10 +281,11 @@ fun PairingSheet(
                             Text("Disconnect", color = Color(0xFFFCA5A5))
                         }
                     }
-                    if (savedPairingUri.isNotBlank()) {
+                    if (savedPairingUri.isNotBlank() || hasSavedRemoteSession) {
                         OutlinedButton(
                             onClick = {
                                 uriInput = ""
+                                pairingCodeInput = ""
                                 onUnpair()
                                 onDismiss()
                             },

@@ -219,7 +219,7 @@ fun FileShareScreen(
                     .padding(24.dp)
             ) {
                 Text(
-                    text = "No transfers in ${activeTab.label}. Tap \"Send Files to PC\" or drop files onto the Linkly Windows Dashboard.",
+                    text = "No transfers in ${activeTab.label}. Tap 'Send Files to PC' or drop files onto the Linkly Windows Dashboard.",
                     color = Color(0xFF64748B),
                     fontSize = 13.sp
                 )

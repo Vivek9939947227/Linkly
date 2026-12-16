@@ -109,10 +109,16 @@ class LinklyConnectionService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val modeTag = when (state.mode) {
+            TransportMode.USB_TCP -> "USB"
+            TransportMode.WIFI_UDP -> "Wi-Fi"
+            TransportMode.REMOTE_WSS -> "Remote"
+        }
+
         val title = when (state.phase) {
             ConnectionPhase.CONNECTED -> {
                 val target = state.targetName.ifBlank { "Windows PC" }
-                "Connected to $target"
+                "Connected · $modeTag ($target)"
             }
             ConnectionPhase.RECONNECTING -> "Reconnecting..."
             ConnectionPhase.CONNECTING -> "Connecting to PC..."

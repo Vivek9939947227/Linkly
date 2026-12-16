@@ -14,10 +14,12 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import com.linkly.protocol.BinaryCodec
 import com.linkly.protocol.ClockSyncMath
+import com.linkly.protocol.FailoverRoute
 import com.linkly.protocol.FileControlOp
 import com.linkly.protocol.FileMetaInfo
 import com.linkly.protocol.MessageType
 import com.linkly.protocol.ProtocolConst
+import com.linkly.protocol.RemotePairingParser
 import com.linkly.protocol.SpscRingBuffer
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +35,8 @@ import java.io.OutputStream
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.SocketTimeoutException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -46,7 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.SSLSocket
 
-enum class TransportMode { USB_TCP, WIFI_UDP }
+enum class TransportMode { USB_TCP, WIFI_UDP, REMOTE_WSS }
 
 enum class ConnectionPhase { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING }
 
@@ -194,6 +198,9 @@ class LinklyTransportManager private constructor(private val context: Context) {
     @Volatile private var remoteUdpPort: Int = 48201
     @Volatile private var activeMode: TransportMode = TransportMode.USB_TCP
     private var senderThread: HotPathSenderThread? = null
+    private var remoteRelay: RemoteRelayTransport? = null
+    private var pendingPairingCode: String? = null
+    private var pendingRemoteFp: String = ""
 
     private val rttSamplesMs = ArrayDeque<Double>(64)
 
@@ -206,20 +213,134 @@ class LinklyTransportManager private constructor(private val context: Context) {
 
     fun getSavedPairingUri(): String = prefs.getString("last_uri", "") ?: ""
 
+    fun getRelayUrl(): String = prefs.getString("relay_url", "") ?: ""
+
+    fun setRelayUrl(rawUrl: String): Boolean {
+        val cleaned = rawUrl.trim()
+        if (cleaned.isEmpty()) {
+            prefs.edit().remove("relay_url").apply()
+            return true
+        }
+        if (!RemotePairingParser.isValidRelayWebSocketUrl(cleaned)) return false
+        prefs.edit().putString("relay_url", cleaned).apply()
+        return true
+    }
+
+    fun hasSavedRemoteCredentials(): Boolean {
+        val relay = getRelayUrl()
+        val pcId = prefs.getString("remote_pc_id", "") ?: ""
+        val tok = prefs.getString("remote_device_token", "") ?: ""
+        return RemotePairingParser.isValidRelayWebSocketUrl(relay) && pcId.isNotBlank() && tok.isNotBlank()
+    }
+
+    private fun getOrCreateRemoteDeviceId(): String {
+        val existing = prefs.getString("remote_device_id", null)
+        if (!existing.isNullOrBlank()) return existing
+        val created = RemoteRelayTransport.newDeviceId()
+        prefs.edit().putString("remote_device_id", created).apply()
+        return created
+    }
+
     private fun savePairingInfo(host: String, port: Int, sha256Pin: String, pcName: String) {
         val uri = "linkly://pair?host=${Uri.encode(host)}&port=$port&fp=${Uri.encode(sha256Pin)}&name=${Uri.encode(pcName)}"
         prefs.edit().putString("last_uri", uri).apply()
     }
 
     fun connectUsbAdbReverse(port: Int = 48200) {
+        pendingPairingCode = null
         val target = SessionTarget("127.0.0.1", port, null, TransportMode.USB_TCP, "USB")
         startTargetConnection(target)
     }
 
     fun connectWifi(host: String, port: Int, sha256Pin: String, pcName: String) {
+        pendingPairingCode = null
         savePairingInfo(host, port, sha256Pin, pcName)
         val target = SessionTarget(host, port, sha256Pin, TransportMode.WIFI_UDP, pcName)
         startTargetConnection(target)
+    }
+
+    fun connectRemoteWithCode(relayUrl: String, code: String, expectedFp: String, pcName: String) {
+        val cleanedUrl = relayUrl.trim()
+        if (!RemotePairingParser.isValidRelayWebSocketUrl(cleanedUrl)) {
+            _state.value = _state.value.copy(
+                connected = false,
+                phase = ConnectionPhase.DISCONNECTED,
+                statusLabel = "Relay not configured — open Settings"
+            )
+            return
+        }
+        setRelayUrl(cleanedUrl)
+        pendingPairingCode = code.trim().uppercase()
+        pendingRemoteFp = expectedFp.trim().lowercase()
+        val target = SessionTarget(cleanedUrl, 443, expectedFp.ifBlank { null }, TransportMode.REMOTE_WSS, pcName.ifBlank { "Remote PC" })
+        startTargetConnection(target)
+    }
+
+    /**
+     * Smart auto-failover in priority order:
+     * 1. USB (127.0.0.1:48200) -> 2. Direct Local Wi-Fi -> 3. Worldwide Relay (WSS)
+     */
+    fun connectSmartAutoFailover() {
+        userDisconnected.set(false)
+        backoffAttempt.set(0)
+        cancelScheduledReconnect()
+        LinklyConnectionService.startOrUpdate(context)
+        val epoch = sessionEpoch.incrementAndGet()
+        ioExecutor.execute {
+            val usbOk = probeTcpReachable("127.0.0.1", 48200, 450)
+            val savedLan = RemotePairingParser.parseLanPairingUri(getSavedPairingUri())
+            val wifiOk = if (!usbOk && savedLan != null) {
+                probeTcpReachable(savedLan.host, savedLan.port, 1200)
+            } else {
+                false
+            }
+            val route = RemotePairingParser.selectBestFailoverMode(
+                usbReachable = usbOk,
+                wifiReachable = wifiOk,
+                relayConfiguredAndTrusted = hasSavedRemoteCredentials()
+            )
+            when (route) {
+                FailoverRoute.USB_TCP -> {
+                    val target = SessionTarget("127.0.0.1", 48200, null, TransportMode.USB_TCP, "USB")
+                    lastTarget = target
+                    openSession(target, epoch)
+                }
+                FailoverRoute.WIFI_UDP -> {
+                    val lan = savedLan!!
+                    val target = SessionTarget(lan.host, lan.port, lan.fingerprintSha256, TransportMode.WIFI_UDP, lan.pcName)
+                    lastTarget = target
+                    openSession(target, epoch)
+                }
+                FailoverRoute.REMOTE_WSS -> {
+                    val url = getRelayUrl()
+                    val name = prefs.getString("remote_pc_name", "Remote PC") ?: "Remote PC"
+                    val fp = prefs.getString("remote_fp_sha256", "") ?: ""
+                    val target = SessionTarget(url, 443, fp.ifBlank { null }, TransportMode.REMOTE_WSS, name)
+                    lastTarget = target
+                    openSession(target, epoch)
+                }
+                FailoverRoute.NONE -> {
+                    _state.value = _state.value.copy(
+                        connected = false,
+                        phase = ConnectionPhase.DISCONNECTED,
+                        statusLabel = if (getRelayUrl().isBlank()) {
+                            "Relay not configured — open Settings"
+                        } else {
+                            "Disconnected · Tap Pair PC"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun probeTcpReachable(host: String, port: Int, timeoutMs: Int): Boolean {
+        return runCatching {
+            Socket().use { s ->
+                s.connect(InetSocketAddress(host, port), timeoutMs)
+                true
+            }
+        }.getOrDefault(false)
     }
 
     private fun startTargetConnection(target: SessionTarget) {
@@ -257,6 +378,94 @@ class LinklyTransportManager private constructor(private val context: Context) {
             )
 
             try {
+                if (target.mode == TransportMode.REMOTE_WSS) {
+                    val relay = RemoteRelayTransport(
+                        onStatusUpdate = { msg ->
+                            if (epoch == sessionEpoch.get() && _state.value.phase != ConnectionPhase.CONNECTED) {
+                                _state.value = _state.value.copy(statusLabel = msg)
+                            }
+                        },
+                        onBinaryFrame = { wire -> handleIncomingWire(wire) },
+                        onSocketClosed = { reason ->
+                            if (epoch == sessionEpoch.get() && !userDisconnected.get()) {
+                                scheduleReconnect(reason)
+                            }
+                        }
+                    )
+                    remoteRelay = relay
+                    val devId = getOrCreateRemoteDeviceId()
+                    val codeToUse = pendingPairingCode
+                    val established = if (!codeToUse.isNullOrBlank()) {
+                        pendingPairingCode = null
+                        relay.connectWithPairingCode(
+                            relayUrl = target.host,
+                            code = codeToUse,
+                            expectedFingerprintSha256 = pendingRemoteFp,
+                            deviceId = devId
+                        )
+                    } else {
+                        val savedPcId = prefs.getString("remote_pc_id", "") ?: ""
+                        val savedToken = prefs.getString("remote_device_token", "") ?: ""
+                        val savedFp = prefs.getString("remote_fp_sha256", "") ?: pendingRemoteFp
+                        if (savedPcId.isBlank() || savedToken.isBlank()) {
+                            throw IllegalStateException("No saved remote token; pair using 8-char code")
+                        }
+                        relay.reconnectWithToken(
+                            relayUrl = target.host,
+                            pcId = savedPcId,
+                            deviceId = devId,
+                            deviceToken = savedToken,
+                            expectedFingerprintSha256 = savedFp
+                        )
+                    }
+
+                    if (epoch != sessionEpoch.get() || userDisconnected.get()) {
+                        relay.close()
+                        return
+                    }
+
+                    prefs.edit()
+                        .putString("relay_url", target.host)
+                        .putString("remote_pc_id", established.pcId)
+                        .putString("remote_pc_name", established.pcName)
+                        .putString("remote_fp_sha256", established.fingerprintSha256)
+                        .apply {
+                            if (!established.deviceToken.isNullOrBlank()) {
+                                putString("remote_device_token", established.deviceToken)
+                            }
+                        }
+                        .apply()
+
+                    sessionKey = established.aesKey
+                    sessionSalt = established.salt
+                    activeMode = TransportMode.REMOTE_WSS
+                    udpVerified.set(false)
+                    tcpTxSeq.set(1)
+                    backoffAttempt.set(0)
+                    lastPongElapsedMs.set(SystemClock.elapsedRealtime())
+
+                    senderThread = HotPathSenderThread(context, ringBuffer) { packet, len ->
+                        try {
+                            val ok = remoteRelay?.sendBinaryFrame(packet.copyOf(len)) == true
+                            if (ok) sentWindowCount.incrementAndGet() else dropped.incrementAndGet()
+                        } catch (_: Exception) {
+                            dropped.incrementAndGet()
+                        }
+                    }.also { it.start() }
+
+                    _state.value = _state.value.copy(
+                        connected = true,
+                        phase = ConnectionPhase.CONNECTED,
+                        mode = TransportMode.REMOTE_WSS,
+                        targetName = established.pcName,
+                        statusLabel = "Connected · Remote",
+                        pcScreenWidth = established.screenWidth,
+                        pcScreenHeight = established.screenHeight
+                    )
+                    sendPingNow()
+                    return
+                }
+
                 val ssl = PinnedTlsSocketFactory(target.expectedSha256).connect(target.host, target.port, timeoutMs = 5_000)
                 if (epoch != sessionEpoch.get() || userDisconnected.get()) {
                     runCatching { ssl.close() }
@@ -315,7 +524,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
                 val pill = if (target.mode == TransportMode.USB_TCP) {
                     "Connected · USB"
                 } else {
-                    "Connected · $pcName"
+                    "Connected · Wi-Fi"
                 }
                 _state.value = _state.value.copy(
                     connected = true,
@@ -358,21 +567,23 @@ class LinklyTransportManager private constructor(private val context: Context) {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addTransportType(NetworkCapabilities.TRANSPORT_CELLULAR)
             .addTransportType(NetworkCapabilities.TRANSPORT_ETHERNET)
             .build()
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
-                val target = lastTarget ?: return
-                if (!userDisconnected.get() && _state.value.phase == ConnectionPhase.RECONNECTING && target.mode == TransportMode.WIFI_UDP) {
+                if (userDisconnected.get()) return
+                val cur = _state.value.phase
+                if (cur == ConnectionPhase.RECONNECTING || lastTarget?.mode == TransportMode.WIFI_UDP) {
                     backoffAttempt.set(0)
-                    triggerImmediateReconnect("Network restored")
+                    connectSmartAutoFailover()
                 }
             }
 
             override fun onLost(network: Network) {
                 val target = lastTarget ?: return
-                if (!userDisconnected.get() && target.mode == TransportMode.WIFI_UDP && _state.value.phase == ConnectionPhase.CONNECTED) {
-                    scheduleReconnect("Wi-Fi changed · Reconnecting...")
+                if (!userDisconnected.get() && target.mode != TransportMode.USB_TCP && _state.value.phase == ConnectionPhase.CONNECTED) {
+                    scheduleReconnect("Network changed · Failover...")
                 }
             }
         }
@@ -393,7 +604,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
         _state.value = _state.value.copy(
             connected = false,
             phase = ConnectionPhase.RECONNECTING,
-            statusLabel = "Reconnecting... ($reason)"
+            statusLabel = "Reconnecting..."
         )
         val epoch = sessionEpoch.incrementAndGet()
         ioExecutor.execute { openSession(target, epoch) }
@@ -410,14 +621,18 @@ class LinklyTransportManager private constructor(private val context: Context) {
         _state.value = _state.value.copy(
             connected = false,
             phase = ConnectionPhase.RECONNECTING,
-            statusLabel = "Reconnecting in ${delayMs}ms..."
+            statusLabel = "Reconnecting..."
         )
         failAllPendingTextAcks()
 
         val epoch = sessionEpoch.incrementAndGet()
         reconnectFuture = scheduler.schedule({
             if (epoch == sessionEpoch.get() && !userDisconnected.get()) {
-                ioExecutor.execute { openSession(target, epoch) }
+                if (attempt >= 1 && hasSavedRemoteCredentials()) {
+                    connectSmartAutoFailover()
+                } else {
+                    ioExecutor.execute { openSession(target, epoch) }
+                }
             }
         }, delayMs, TimeUnit.MILLISECONDS)
     }
@@ -456,7 +671,11 @@ class LinklyTransportManager private constructor(private val context: Context) {
         if (plaintext.size > 65000) return -1
         val key = sessionKey ?: return -1
         val salt = sessionSalt ?: return -1
-        val out = tcpOutStream ?: return -1
+        val mode = activeMode
+        val out = tcpOutStream
+        val relay = remoteRelay
+        if (mode == TransportMode.REMOTE_WSS && relay == null) return -1
+        if (mode != TransportMode.REMOTE_WSS && out == null) return -1
         return try {
             synchronized(tcpWriteLock) {
                 val seq = tcpTxSeq.getAndIncrement()
@@ -466,9 +685,13 @@ class LinklyTransportManager private constructor(private val context: Context) {
                 }.array()
                 val wire = BinaryCodec.sealAesGcm(key, salt, ProtocolConst.DIR_PHONE_TO_PC, seq, header, plaintext)
                 if (wire.size > 65535) return -1
-                out.writeShort(wire.size)
-                out.write(wire, 0, wire.size)
-                out.flush()
+                if (mode == TransportMode.REMOTE_WSS) {
+                    if (relay?.sendBinaryFrame(wire) != true) return -1
+                } else {
+                    out!!.writeShort(wire.size)
+                    out.write(wire, 0, wire.size)
+                    out.flush()
+                }
                 sentWindowCount.incrementAndGet()
                 seq
             }
@@ -1251,7 +1474,9 @@ class LinklyTransportManager private constructor(private val context: Context) {
 
     fun sendMediaFrame(type: Byte, plaintext: ByteArray): Boolean {
         if (plaintext.size > 65000) return false
-        if (sessionKey == null || sessionSalt == null || tcpOutStream == null) return false
+        if (sessionKey == null || sessionSalt == null) return false
+        if (activeMode != TransportMode.REMOTE_WSS && tcpOutStream == null) return false
+        if (activeMode == TransportMode.REMOTE_WSS && remoteRelay?.isOpen() != true) return false
 
         if (type == MessageType.WEBCAM_FRAME) {
             if (webcamInFlight.get() >= 2) return false
@@ -1388,8 +1613,10 @@ class LinklyTransportManager private constructor(private val context: Context) {
         udpVerified.set(false)
         runCatching { udpSocket?.close() }
         runCatching { tlsSocket?.close() }
+        runCatching { remoteRelay?.close() }
         udpSocket = null
         tlsSocket = null
+        remoteRelay = null
         sessionKey = null
         sessionSalt = null
     }
@@ -1413,7 +1640,15 @@ class LinklyTransportManager private constructor(private val context: Context) {
     }
 
     fun unpair() {
-        prefs.edit().remove("last_uri").apply()
+        prefs.edit()
+            .remove("last_uri")
+            .remove("remote_pc_id")
+            .remove("remote_pc_name")
+            .remove("remote_device_token")
+            .remove("remote_fp_sha256")
+            .apply()
+        pendingPairingCode = null
+        pendingRemoteFp = ""
         lastTarget = null
         disconnectByUser()
         _state.value = _state.value.copy(

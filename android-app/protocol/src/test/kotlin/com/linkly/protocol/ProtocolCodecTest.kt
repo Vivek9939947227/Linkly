@@ -213,4 +213,28 @@ class ProtocolCodecTest {
         assertEquals(MessageType.PING, parsed.type)
         assertEquals(12, parsed.seq)
     }
+
+    @Test
+    fun phase4RemoteUriValidationCodeExpiryAndFailoverOrderWork() {
+        assertTrue(RemotePairingParser.isValidRelayWebSocketUrl("wss://linkly-relay.onrender.com"))
+        assertTrue(RemotePairingParser.isValidRelayWebSocketUrl("ws://127.0.0.1:8080"))
+        assertFalse(RemotePairingParser.isValidRelayWebSocketUrl("http://example.com"))
+        assertFalse(RemotePairingParser.isValidRelayWebSocketUrl("ws://public-host.example.com"))
+
+        val fp = "a".repeat(64)
+        val uri = "linkly://remote?relay=wss%3A%2F%2Frelay.example.com&code=ab34cd56&fp=$fp&name=StudioPC"
+        val parsed = RemotePairingParser.parseRemotePairingUri(uri)!!
+        assertEquals("wss://relay.example.com", parsed.relayUrl)
+        assertEquals("AB34CD56", parsed.code)
+        assertEquals(fp, parsed.fingerprintSha256)
+        assertEquals("StudioPC", parsed.pcName)
+
+        assertFalse(RemotePairingParser.isRemoteCodeExpired(2000L, 1999L))
+        assertTrue(RemotePairingParser.isRemoteCodeExpired(2000L, 2000L))
+
+        assertEquals(FailoverRoute.USB_TCP, RemotePairingParser.selectBestFailoverMode(true, true, true))
+        assertEquals(FailoverRoute.WIFI_UDP, RemotePairingParser.selectBestFailoverMode(false, true, true))
+        assertEquals(FailoverRoute.REMOTE_WSS, RemotePairingParser.selectBestFailoverMode(false, false, true))
+        assertEquals(FailoverRoute.NONE, RemotePairingParser.selectBestFailoverMode(false, false, false))
+    }
 }

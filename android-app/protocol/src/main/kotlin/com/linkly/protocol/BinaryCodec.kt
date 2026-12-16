@@ -523,3 +523,88 @@ class SpscRingBuffer(capacityPowerOfTwo: Int, val slotSize: Int) {
         return len
     }
 }
+
+enum class FailoverRoute { USB_TCP, WIFI_UDP, REMOTE_WSS, NONE }
+
+data class ParsedLanPairing(
+    val host: String,
+    val port: Int,
+    val fingerprintSha256: String,
+    val pcName: String
+)
+
+data class ParsedRemotePairing(
+    val relayUrl: String,
+    val code: String,
+    val fingerprintSha256: String,
+    val pcName: String
+)
+
+object RemotePairingParser {
+    fun isValidRelayWebSocketUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return false
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        val host = uri.host?.lowercase() ?: return false
+        if (scheme == "wss") return host.isNotBlank()
+        if (scheme == "ws") {
+            return host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "10.0.2.2"
+        }
+        return false
+    }
+
+    private fun parseQueryMap(rawQuery: String?): Map<String, String> {
+        if (rawQuery.isNullOrBlank()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            if (pair.isBlank()) continue
+            val idx = pair.indexOf('=')
+            val key = if (idx >= 0) pair.substring(0, idx) else pair
+            val valRaw = if (idx >= 0) pair.substring(idx + 1) else ""
+            val decodedKey = java.net.URLDecoder.decode(key, "UTF-8")
+            val decodedVal = java.net.URLDecoder.decode(valRaw, "UTF-8")
+            out[decodedKey] = decodedVal
+        }
+        return out
+    }
+
+    fun parseLanPairingUri(raw: String): ParsedLanPairing? {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return null
+        if (uri.scheme != "linkly" || uri.host != "pair") return null
+        val q = parseQueryMap(uri.rawQuery)
+        val host = q["host"]?.takeIf { it.isNotBlank() } ?: return null
+        val port = q["port"]?.toIntOrNull() ?: 48200
+        val fp = q["fp"]?.takeIf { it.length >= 32 } ?: return null
+        val name = q["name"]?.takeIf { it.isNotBlank() } ?: "Windows PC"
+        return ParsedLanPairing(host, port, fp, name)
+    }
+
+    fun parseRemotePairingUri(raw: String): ParsedRemotePairing? {
+        val uri = runCatching { java.net.URI(raw.trim()) }.getOrNull() ?: return null
+        if (uri.scheme != "linkly" || uri.host != "remote") return null
+        val q = parseQueryMap(uri.rawQuery)
+        val relay = q["relay"]?.trim().orEmpty()
+        if (!isValidRelayWebSocketUrl(relay)) return null
+        val code = q["code"]?.trim()?.uppercase()?.replace(Regex("[^A-Z0-9]"), "").orEmpty()
+        if (code.length < 6) return null
+        val fp = q["fp"]?.trim()?.lowercase().orEmpty()
+        if (fp.length < 32) return null
+        val name = q["name"]?.takeIf { it.isNotBlank() } ?: "Windows PC"
+        return ParsedRemotePairing(relay, code, fp, name)
+    }
+
+    fun isRemoteCodeExpired(expiresAtMs: Long, nowMs: Long): Boolean =
+        expiresAtMs <= 0L || nowMs >= expiresAtMs
+
+    fun selectBestFailoverMode(
+        usbReachable: Boolean,
+        wifiReachable: Boolean,
+        relayConfiguredAndTrusted: Boolean
+    ): FailoverRoute = when {
+        usbReachable -> FailoverRoute.USB_TCP
+        wifiReachable -> FailoverRoute.WIFI_UDP
+        relayConfiguredAndTrusted -> FailoverRoute.REMOTE_WSS
+        else -> FailoverRoute.NONE
+    }
+}
