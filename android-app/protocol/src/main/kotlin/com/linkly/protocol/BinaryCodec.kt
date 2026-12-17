@@ -16,6 +16,7 @@ object ProtocolConst {
     const val GCM_TAG_BYTES = 16
     const val INPUT_RECORD_BYTES = 32
     const val FILE_CHUNK_SIZE = 64_000
+    const val CLIPBOARD_IMAGE_CHUNK_SIZE = 44_000
     const val DIR_PHONE_TO_PC: Byte = 0
     const val DIR_PC_TO_PHONE: Byte = 1
 }
@@ -35,7 +36,36 @@ object MessageType {
     const val FILE_ACK: Byte = 13
     const val TEXT_ACK: Byte = 14
     const val FILE_CONTROL: Byte = 15
+    const val CLIPBOARD_IMAGE: Byte = 16
+    const val OPEN_URL: Byte = 17
+    const val SYSTEM_ACTION: Byte = 18
+    const val CLIPBOARD_TEXT: Byte = 19
 }
+
+object SystemActionOp {
+    const val PLAY_PAUSE: Byte = 1
+    const val NEXT_TRACK: Byte = 2
+    const val PREV_TRACK: Byte = 3
+    const val VOLUME_UP: Byte = 4
+    const val VOLUME_DOWN: Byte = 5
+    const val VOLUME_MUTE: Byte = 6
+    const val LOCK_PC: Byte = 7
+}
+
+data class PingBatteryInfo(
+    val clientTxUs: Int,
+    val batteryPercent: Int,
+    val isCharging: Boolean
+)
+
+data class ClipboardImageChunk(
+    val imageId: Int,
+    val chunkIndex: Int,
+    val totalChunks: Int,
+    val format: Byte,
+    val autoPaste: Boolean,
+    val data: ByteArray
+)
 
 object FileControlOp {
     const val PAUSE: Byte = 1
@@ -398,6 +428,122 @@ object BinaryCodec {
         if (payload.size < 13) return null
         val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
         return FileControlInfo(transferId = buf.int, op = buf.get(), offsetBytes = buf.long)
+    }
+
+    /** Phase 7A: CLIPBOARD_IMAGE chunk header (10B) + PNG/JPEG slice */
+    fun encodeClipboardImage(
+        imageId: Int,
+        chunkIndex: Int,
+        totalChunks: Int,
+        format: Byte,
+        autoPaste: Boolean,
+        data: ByteArray,
+        offset: Int = 0,
+        count: Int = data.size
+    ): ByteArray = ByteBuffer.allocate(10 + count).order(ByteOrder.LITTLE_ENDIAN).apply {
+        putInt(imageId)
+        putShort(chunkIndex.toShort())
+        putShort(totalChunks.toShort())
+        put(format)
+        put(if (autoPaste) 1 else 0)
+        put(data, offset, count)
+    }.array()
+
+    fun decodeClipboardImage(payload: ByteArray): ClipboardImageChunk? {
+        if (payload.size < 10) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val imageId = buf.int
+        val chunkIndex = buf.short.toInt() and 0xFFFF
+        val totalChunks = buf.short.toInt() and 0xFFFF
+        val format = buf.get()
+        val autoPaste = buf.get().toInt() != 0
+        val data = ByteArray(payload.size - 10)
+        buf.get(data)
+        return ClipboardImageChunk(imageId, chunkIndex, totalChunks, format, autoPaste, data)
+    }
+
+    /** Phase 7B: Battery heartbeat + Open URL + Quick PC Media/Lock + Clipboard Text Sync */
+    fun encodePingBattery(clientTxUs: Int, batteryPercent: Int, isCharging: Boolean): ByteArray =
+        ByteBuffer.allocate(6).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(clientTxUs)
+            put(batteryPercent.coerceIn(0, 100).toByte())
+            put(if (isCharging) 1 else 0)
+        }.array()
+
+    fun decodePingBattery(payload: ByteArray): PingBatteryInfo? {
+        if (payload.size >= 6) {
+            val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+            val txUs = buf.int
+            val pct = (buf.get().toInt() and 0xFF).coerceIn(0, 100)
+            val charging = buf.get().toInt() != 0
+            return PingBatteryInfo(txUs, pct, charging)
+        }
+        if (payload.size == 2) {
+            val pct = (payload[0].toInt() and 0xFF).coerceIn(0, 100)
+            val charging = payload[1].toInt() != 0
+            return PingBatteryInfo(0, pct, charging)
+        }
+        return null
+    }
+
+    fun isValidHttpUrl(raw: String?): Boolean {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.length < 10 || trimmed.length > 2048) return false
+        if (trimmed.toByteArray(StandardCharsets.UTF_8).size > 2048) return false
+        for (ch in trimmed) {
+            if (ch.code <= 0x20 || ch.code == 0x7F) return false
+        }
+        val uri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        return !uri.host.isNullOrBlank()
+    }
+
+    fun encodeOpenUrl(url: String): ByteArray {
+        val utf8 = url.trim().toByteArray(StandardCharsets.UTF_8)
+        require(utf8.size <= 2048) { "URL exceeds 2048 UTF-8 bytes" }
+        return ByteBuffer.allocate(2 + utf8.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(utf8.size.toShort())
+            put(utf8)
+        }.array()
+    }
+
+    fun decodeOpenUrl(payload: ByteArray): String? {
+        if (payload.size < 2) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val len = buf.short.toInt() and 0xFFFF
+        if (len == 0 || len > 2048 || payload.size != 2 + len) return null
+        val bytes = ByteArray(len)
+        buf.get(bytes)
+        val candidate = String(bytes, StandardCharsets.UTF_8)
+        return if (isValidHttpUrl(candidate)) candidate.trim() else null
+    }
+
+    fun encodeSystemAction(op: Byte): ByteArray = byteArrayOf(op)
+
+    fun decodeSystemAction(payload: ByteArray): Byte? {
+        if (payload.isEmpty()) return null
+        val v = payload[0]
+        return if (v in SystemActionOp.PLAY_PAUSE..SystemActionOp.LOCK_PC) v else null
+    }
+
+    fun encodeClipboardText(text: String): ByteArray {
+        val raw = text.toByteArray(StandardCharsets.UTF_8)
+        val len = minOf(raw.size, 60000)
+        return ByteBuffer.allocate(2 + len).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(len.toShort())
+            put(raw, 0, len)
+        }.array()
+    }
+
+    fun decodeClipboardText(payload: ByteArray): String? {
+        if (payload.size < 2) return null
+        val buf = ByteBuffer.wrap(payload).order(ByteOrder.LITTLE_ENDIAN)
+        val len = buf.short.toInt() and 0xFFFF
+        if (payload.size != 2 + len) return null
+        val bytes = ByteArray(len)
+        buf.get(bytes)
+        return String(bytes, StandardCharsets.UTF_8)
     }
 
     /** Errata #2: 12-byte GCM nonce = salt(4) | direction(1) | zero(3) | seq(4 LE) */

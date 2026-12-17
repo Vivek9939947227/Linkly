@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 using LinklyAgent.Input;
@@ -71,6 +72,7 @@ public sealed class TrayApplicationContext : ApplicationContext
             }
         };
         _tlsServer.ConnectionChanged += (client, transport) => _dashboardForm.UpdateConnection(client, transport);
+        _tlsServer.PhoneBatteryUpdated += (pct, charging) => _dashboardForm.UpdatePhoneBattery(pct, charging);
         _tlsServer.FileTransferUpdated += status => _dashboardForm.UpdateFileTransfer(status);
         _tlsServer.PacketLogged += (cat, detail) => _dashboardForm.RecordPacketEvent(cat, detail);
         _udpServer.PacketLogged += (cat, detail) => _dashboardForm.RecordPacketEvent(cat, detail);
@@ -142,6 +144,9 @@ public sealed class TrayApplicationContext : ApplicationContext
         }
     }
 
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool DestroyIcon(IntPtr hIcon);
+
     private static Icon CreateLinklyTrayIcon()
     {
         using var bmp = new Bitmap(32, 32);
@@ -152,17 +157,29 @@ public sealed class TrayApplicationContext : ApplicationContext
         using var fg = new SolidBrush(Color.White);
         g.FillRectangle(fg, 10, 8, 4, 16);
         g.FillRectangle(fg, 10, 20, 13, 4);
-        return Icon.FromHandle(bmp.GetHicon());
+        IntPtr hIcon = bmp.GetHicon();
+        try
+        {
+            using var temp = Icon.FromHandle(hIcon);
+            return (Icon)temp.Clone();
+        }
+        finally
+        {
+            DestroyIcon(hIcon);
+        }
     }
 
     protected override void ExitThreadCore()
     {
         _exitWait.Set();
         _trayIcon.Visible = false;
+        _trayIcon.ContextMenuStrip?.Dispose();
+        _trayIcon.Icon?.Dispose();
         _trayIcon.Dispose();
         _dashboardForm.AllowExit = true;
         _dashboardForm.Close();
         _webcamForm?.Close();
+        _webcamForm?.Dispose();
         _remoteRelay.Dispose();
         _adbWatcher.Dispose();
         _udpServer.Dispose();

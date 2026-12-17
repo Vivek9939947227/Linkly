@@ -7,6 +7,7 @@ namespace LinklyAgent.UI;
 
 public sealed class PairingForm : Form
 {
+    private readonly PictureBox _qrBox;
     private readonly LiquidPillBadge _statusBadge;
     private readonly Label _usbLabel;
     private readonly string _pairingUri;
@@ -48,8 +49,8 @@ public sealed class PairingForm : Form
         {
             Location = new Point(24, 82),
             Size = new Size(396, 408),
-            CornerRadius = 22,
-            AccentGlow = true
+            CornerRadius = 10,
+            AccentGlow = false
         };
 
         var qrFrame = new Panel
@@ -59,7 +60,7 @@ public sealed class PairingForm : Form
             BackColor = Color.White,
             Padding = new Padding(10)
         };
-        var qrBox = new PictureBox
+        _qrBox = new PictureBox
         {
             Dock = DockStyle.Fill,
             SizeMode = PictureBoxSizeMode.Zoom,
@@ -70,9 +71,9 @@ public sealed class PairingForm : Form
         using (var qrData = gen.CreateQrCode(pairingUri, QRCodeGenerator.ECCLevel.M))
         using (var qrCode = new QRCode(qrData))
         {
-            qrBox.Image = qrCode.GetGraphic(6, Color.Black, Color.White, true);
+            _qrBox.Image = qrCode.GetGraphic(6, Color.Black, Color.White, true);
         }
-        qrFrame.Controls.Add(qrBox);
+        qrFrame.Controls.Add(_qrBox);
 
         _statusBadge = new LiquidPillBadge
         {
@@ -108,8 +109,8 @@ public sealed class PairingForm : Form
         {
             Text = "Copy Pairing Link",
             Location = new Point(24, 506),
-            Size = new Size(396, 42),
-            CornerRadius = 21,
+            Size = new Size(396, 40),
+            CornerRadius = 6,
             IsPrimaryAccent = true
         };
         copyBtn.Click += (_, _) =>
@@ -136,7 +137,19 @@ public sealed class PairingForm : Form
 
     public void UpdateUsbStatus(string usb)
     {
+        if (IsDisposed) return;
         if (InvokeRequired) { BeginInvoke(() => UpdateUsbStatus(usb)); return; }
         _usbLabel.Text = usb;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            var img = _qrBox.Image;
+            _qrBox.Image = null;
+            img?.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

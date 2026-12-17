@@ -2,6 +2,6 @@
     <style name="Theme.Linkly" parent="android:Theme.Material.NoActionBar">
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
-        <item name="android:windowBackground">#070B14</item>
+        <item name="android:windowBackground">#F3F3F3</item>
     </style>
 </resources>

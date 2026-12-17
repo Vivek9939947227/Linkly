@@ -237,4 +237,51 @@ class ProtocolCodecTest {
         assertEquals(FailoverRoute.REMOTE_WSS, RemotePairingParser.selectBestFailoverMode(false, false, true))
         assertEquals(FailoverRoute.NONE, RemotePairingParser.selectBestFailoverMode(false, false, false))
     }
+
+    @Test
+    fun clipboardImagePacketRoundTripsAndRejectsShortPayload() {
+        val samplePng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val wire = BinaryCodec.encodeClipboardImage(
+            imageId = 707,
+            chunkIndex = 0,
+            totalChunks = 2,
+            format = 0,
+            autoPaste = true,
+            data = samplePng
+        )
+        assertEquals(MessageType.CLIPBOARD_IMAGE, 16.toByte())
+        assertEquals(10 + samplePng.size, wire.size)
+        val decoded = BinaryCodec.decodeClipboardImage(wire)!!
+        assertEquals(707, decoded.imageId)
+        assertEquals(0, decoded.chunkIndex)
+        assertEquals(2, decoded.totalChunks)
+        assertEquals(0.toByte(), decoded.format)
+        assertTrue(decoded.autoPaste)
+        assertArrayEquals(samplePng, decoded.data)
+        assertEquals(null, BinaryCodec.decodeClipboardImage(byteArrayOf(1, 2, 3)))
+    }
+
+    @Test
+    fun phase7BEcosystemPayloadsRoundTripAndValidateUrls() {
+        val ping = BinaryCodec.encodePingBattery(42_000, 84, true)
+        assertEquals(6, ping.size)
+        val decodedPing = BinaryCodec.decodePingBattery(ping)!!
+        assertEquals(84, decodedPing.batteryPercent)
+        assertTrue(decodedPing.isCharging)
+
+        assertTrue(BinaryCodec.isValidHttpUrl("https://github.com/linkly"))
+        assertFalse(BinaryCodec.isValidHttpUrl("file:///C:/Windows/System32/cmd.exe"))
+        assertFalse(BinaryCodec.isValidHttpUrl("javascript:alert(1)"))
+
+        val urlWire = BinaryCodec.encodeOpenUrl("https://example.com/guide")
+        assertEquals("https://example.com/guide", BinaryCodec.decodeOpenUrl(urlWire))
+        assertEquals(null, BinaryCodec.decodeOpenUrl(BinaryCodec.encodeOpenUrl("file:///etc/passwd")))
+
+        val actWire = BinaryCodec.encodeSystemAction(SystemActionOp.LOCK_PC)
+        assertEquals(1, actWire.size)
+        assertEquals(SystemActionOp.LOCK_PC, BinaryCodec.decodeSystemAction(actWire))
+
+        val clipWire = BinaryCodec.encodeClipboardText("Sync 🚀")
+        assertEquals("Sync 🚀", BinaryCodec.decodeClipboardText(clipWire))
+    }
 }

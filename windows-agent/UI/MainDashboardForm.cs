@@ -47,7 +47,7 @@ public sealed class MainDashboardForm : Form
     private readonly LiquidPillBadge _sidebarStatusBadge;
     private readonly Label _sidebarTransportLabel;
 
-    // Device Connection (calm minimalist hero — zero raw IPs/ports/pins)
+    // Device Connection
     private readonly GlassActionButton _pairLanToggleBtn;
     private readonly GlassActionButton _pairRemoteToggleBtn;
     private readonly Panel _lanQrContainer;
@@ -62,10 +62,14 @@ public sealed class MainDashboardForm : Form
     private readonly Label _connValueLabel;
     private readonly Label _transportValueLabel;
     private readonly Label _usbValueLabel;
+    private bool _isPhoneConnected;
+    private byte? _phoneBatteryPct;
+    private bool _phoneCharging;
 
-    // Keyboard & Mouse
+    // Keyboard & Mouse + Clipboard Sync
     private readonly TextBox _quickTextBox;
     private readonly GlassActionButton _sendTextBtn;
+    private readonly GlassActionButton _pushClipboardBtn;
     private readonly LiquidPillBadge _textAckBadge;
     private readonly Label _penBackendLabel;
     private readonly GlassActionButton _penModeBtn;
@@ -83,8 +87,9 @@ public sealed class MainDashboardForm : Form
     private readonly LiquidPillBadge _webcamStatusBadge;
 
     // Settings
-    private readonly GlassActionButton _crystalLightBtn;
-    private readonly GlassActionButton _midnightLiquidBtn;
+    private readonly GlassActionButton _systemThemeBtn;
+    private readonly GlassActionButton _lightThemeBtn;
+    private readonly GlassActionButton _darkThemeBtn;
     private readonly TextBox _relayUrlBox;
     private readonly GlassActionButton _connectRelayBtn;
     private readonly Label _settingsRelayStatusLabel;
@@ -92,9 +97,12 @@ public sealed class MainDashboardForm : Form
     private readonly GlassActionButton _revokeDeviceBtn;
     private readonly ComboBox _backdropCombo;
     private readonly CheckBox _trayChk;
+    private readonly CheckBox _autoSyncClipChk;
     private bool _minimizeToTrayOnClose = true;
+    private bool _autoSyncClipboard;
+    private string _lastPushedClipboardText = "";
 
-    // Advanced Diagnostics state (hidden cleanly inside Settings -> Advanced Diagnostics modal)
+    // Advanced Diagnostics state (hidden strictly inside Settings -> Advanced Diagnostics modal)
     private readonly ComboBox _ipCombo;
     private readonly Label _diagUriLabel;
     private readonly Label _diagPacketsLabel;
@@ -102,6 +110,7 @@ public sealed class MainDashboardForm : Form
     private Form? _diagnosticsModal;
 
     private readonly System.Windows.Forms.Timer _countdownTimer;
+    private readonly System.Windows.Forms.Timer _clipboardSyncTimer;
     private readonly List<FileTransferStatus> _transfers = new();
     private readonly Stopwatch _webcamWatch = Stopwatch.StartNew();
     private readonly Stopwatch _logThrottleWatch = Stopwatch.StartNew();
@@ -109,6 +118,7 @@ public sealed class MainDashboardForm : Form
     private int _webcamWindowFrames;
     private double _webcamFps;
     private long _packetCount;
+    private readonly Action<FileOverwritePrompt> _overwritePromptHandler;
     private string _currentUri = "";
     private string _currentRemoteUri = "";
     private uint? _selectedTransferId;
@@ -128,8 +138,8 @@ public sealed class MainDashboardForm : Form
         _openWebcamAction = openWebcamAction;
 
         Text = $"Linkly — {tlsServer.PcName}";
-        Size = new Size(1060, 760);
-        MinimumSize = new Size(920, 660);
+        Size = new Size(1040, 748);
+        MinimumSize = new Size(900, 650);
         StartPosition = FormStartPosition.CenterScreen;
         BackColor = LinklyTheme.BgTop;
         ForeColor = LinklyTheme.TextPrimary;
@@ -139,7 +149,8 @@ public sealed class MainDashboardForm : Form
         DragEnter += OnFormDragEnter;
         DragDrop += OnFormDragDrop;
 
-        _tlsServer.OverwritePromptRequested += prompt => HandleOverwritePrompt(prompt);
+        _overwritePromptHandler = HandleOverwritePrompt;
+        _tlsServer.OverwritePromptRequested += _overwritePromptHandler;
 
         // Diagnostics controls initialized cleanly off-form until modal opens
         _ipCombo = new ComboBox
@@ -158,7 +169,7 @@ public sealed class MainDashboardForm : Form
         {
             Text = "Packets: 0",
             Font = LinklyTheme.MonoFont(9f, FontStyle.Bold),
-            ForeColor = LinklyTheme.AccentBlue,
+            ForeColor = LinklyTheme.AccentPrimary,
             BackColor = Color.Transparent
         };
         _logList = new ListBox
@@ -167,13 +178,13 @@ public sealed class MainDashboardForm : Form
             BorderStyle = BorderStyle.FixedSingle
         };
 
-        // ---- Left Floating Glass Navigation Sidebar ----
+        // ---- Slim 210px Fluent NavigationView Rail ----
         _sidebar = new Panel
         {
             Dock = DockStyle.Left,
-            Width = 246,
+            Width = 210,
             BackColor = LinklyTheme.SidebarBg,
-            Padding = new Padding(14, 18, 14, 16)
+            Padding = new Padding(12, 16, 12, 14)
         };
         _sidebar.Paint += (_, e) =>
         {
@@ -184,10 +195,10 @@ public sealed class MainDashboardForm : Form
         _brandTitle = new Label
         {
             Text = "Linkly",
-            Font = LinklyTheme.UiFont(19f, FontStyle.Bold),
+            Font = LinklyTheme.UiFont(17f, FontStyle.Bold),
             ForeColor = LinklyTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Location = new Point(16, 16),
+            Location = new Point(14, 14),
             AutoSize = true
         };
         _brandSub = new Label
@@ -196,54 +207,53 @@ public sealed class MainDashboardForm : Form
             Font = LinklyTheme.UiFont(8.5f),
             ForeColor = LinklyTheme.TextMuted,
             BackColor = Color.Transparent,
-            Location = new Point(18, 48),
-            Size = new Size(210, 18)
+            Location = new Point(15, 42),
+            Size = new Size(180, 18)
         };
 
         var sidebarStatusCard = new GlassCard
         {
-            Location = new Point(14, 76),
-            Size = new Size(218, 68),
-            CornerRadius = 18,
-            AccentGlow = true
+            Location = new Point(12, 68),
+            Size = new Size(186, 62),
+            CornerRadius = 8
         };
         _sidebarStatusBadge = new LiquidPillBadge
         {
-            Text = "Ready to pair",
+            Text = "Phone · Ready",
             DotColor = LinklyTheme.Amber,
-            Location = new Point(10, 10),
-            Size = new Size(198, 28)
+            Location = new Point(8, 8),
+            Size = new Size(170, 26)
         };
         _sidebarTransportLabel = new Label
         {
-            Text = "Ready on home Wi-Fi",
+            Text = "Ready on Wi-Fi",
             Font = LinklyTheme.UiFont(8f),
             ForeColor = LinklyTheme.TextSecondary,
             BackColor = Color.Transparent,
-            Location = new Point(14, 42),
-            Size = new Size(190, 16)
+            Location = new Point(12, 38),
+            Size = new Size(164, 16)
         };
         sidebarStatusCard.Controls.AddRange(new Control[] { _sidebarStatusBadge, _sidebarTransportLabel });
 
-        (string label, string glyph)[] navDefs =
+        (string label, FluentNavIcon icon)[] navDefs =
         {
-            ("Device Connection", "⇄"),
-            ("Keyboard & Mouse", "⌨"),
-            ("File Sharing", "↥"),
-            ("Remote Control", "▣"),
-            ("Second Screen", "◫"),
-            ("Camera & Microphone", "◎"),
-            ("Settings", "⚙")
+            ("Connection", FluentNavIcon.Connection),
+            ("Keyboard & Mouse", FluentNavIcon.Keyboard),
+            ("File Sharing", FluentNavIcon.FileShare),
+            ("Remote Control", FluentNavIcon.Remote),
+            ("Second Screen", FluentNavIcon.Screen),
+            ("Camera & Mic", FluentNavIcon.Camera),
+            ("Settings", FluentNavIcon.Settings)
         };
 
-        int navTop = 160;
+        int navTop = 146;
         for (int i = 0; i < navDefs.Length; i++)
         {
             var section = (DashboardSection)i;
-            var item = new GlassNavItem(navDefs[i].label, navDefs[i].glyph)
+            var item = new GlassNavItem(navDefs[i].label, navDefs[i].icon)
             {
-                Location = new Point(14, navTop + i * 46),
-                Size = new Size(218, 40),
+                Location = new Point(12, navTop + i * 42),
+                Size = new Size(186, 38),
                 Selected = i == 0
             };
             item.Click += (_, _) => SelectSection(section);
@@ -253,7 +263,7 @@ public sealed class MainDashboardForm : Form
 
         _sidebar.Controls.AddRange(new Control[] { _brandTitle, _brandSub, sidebarStatusCard });
 
-        // ---- Main Luminous Liquid Glass Stage ----
+        // ---- Main Fluent Mica Stage ----
         _stage = new Panel
         {
             Dock = DockStyle.Fill,
@@ -275,23 +285,22 @@ public sealed class MainDashboardForm : Form
         }
 
         // =========================================================================
-        // SECTION 0: DEVICE CONNECTION (Calm, spacious Crystal Light hero — zero jargon)
+        // SECTION 0: DEVICE CONNECTION (Calm Fluent Home — zero jargon)
         // =========================================================================
-        var connHeader = MakeSectionHeading("Welcome to Linkly", "Pair your phone once to type, draw, share files, and use your camera seamlessly.");
+        var connHeader = MakeSectionHeading("Connect Your Phone", "Pair once to type, draw, share files, and control playback smoothly.");
 
-        var pairModeRow = new Panel { Location = new Point(0, 64), Size = new Size(740, 44), BackColor = Color.Transparent };
-        _pairLanToggleBtn = MakeCapsuleButton("Nearby (Wi-Fi or USB)", new Point(0, 2), new Size(192, 36), isPrimary: true);
+        var pairModeRow = new Panel { Location = new Point(0, 64), Size = new Size(760, 42), BackColor = Color.Transparent };
+        _pairLanToggleBtn = MakeCapsuleButton("Nearby (Wi-Fi or USB)", new Point(0, 2), new Size(186, 34), isPrimary: true);
         _pairLanToggleBtn.Click += (_, _) => SwitchPairingTab(showRemote: false);
-        _pairRemoteToggleBtn = MakeCapsuleButton("Connect Worldwide", new Point(202, 2), new Size(176, 36));
+        _pairRemoteToggleBtn = MakeCapsuleButton("Connect Worldwide", new Point(194, 2), new Size(168, 34));
         _pairRemoteToggleBtn.Click += (_, _) => SwitchPairingTab(showRemote: true);
         pairModeRow.Controls.AddRange(new Control[] { _pairLanToggleBtn, _pairRemoteToggleBtn });
 
         var qrGlassCard = new GlassCard
         {
-            Location = new Point(0, 118),
-            Size = new Size(740, 340),
-            CornerRadius = 24,
-            AccentGlow = true,
+            Location = new Point(0, 114),
+            Size = new Size(760, 326),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
 
@@ -299,9 +308,9 @@ public sealed class MainDashboardForm : Form
         var qrFrame = new Panel
         {
             Location = new Point(24, 24),
-            Size = new Size(244, 244),
+            Size = new Size(236, 236),
             BackColor = Color.White,
-            Padding = new Padding(12)
+            Padding = new Padding(10)
         };
         _qrBox = new PictureBox
         {
@@ -311,14 +320,14 @@ public sealed class MainDashboardForm : Form
         };
         qrFrame.Controls.Add(_qrBox);
 
-        var lanCardTitle = MakePrimaryLabel("Quick Pairing", 14.5f, FontStyle.Bold, new Point(296, 30));
+        var lanCardTitle = MakePrimaryLabel("Quick Pairing", 14f, FontStyle.Bold, new Point(288, 28));
         var lanFriendlyHint = MakeSecondaryLabel(
-            "Open Linkly on your phone, tap Pair PC, and point your camera at this QR code. USB cable connections also pair automatically.",
+            "Open Linkly on your phone, tap Pair PC, and scan this QR code. Plugging in a USB cable also connects automatically.",
             9.5f,
-            new Point(296, 66),
-            new Size(406, 62));
+            new Point(288, 62),
+            new Size(430, 56));
 
-        var copyLinkBtn = MakeCapsuleButton("Copy Pairing Link", new Point(296, 148), new Size(188, 40), isPrimary: true);
+        var copyLinkBtn = MakeCapsuleButton("Copy Pairing Link", new Point(288, 138), new Size(180, 36), isPrimary: true);
         copyLinkBtn.Click += (_, _) =>
         {
             if (!string.IsNullOrEmpty(_currentUri))
@@ -329,10 +338,10 @@ public sealed class MainDashboardForm : Form
             }
         };
         var dropHint = MakeMutedLabel(
-            "Tip: Drag and drop any file onto this window to send it straight to your phone.",
+            "Tip: Drop any file onto this window to send it directly to your phone.",
             8.5f,
-            new Point(296, 210),
-            new Size(406, 42));
+            new Point(288, 194),
+            new Size(430, 38));
 
         _lanQrContainer.Controls.AddRange(new Control[] { qrFrame, lanCardTitle, lanFriendlyHint, copyLinkBtn, dropHint });
 
@@ -340,14 +349,14 @@ public sealed class MainDashboardForm : Form
         var remoteQrFrame = new Panel
         {
             Location = new Point(24, 24),
-            Size = new Size(224, 224),
+            Size = new Size(220, 220),
             BackColor = Color.White,
-            Padding = new Padding(12)
+            Padding = new Padding(10)
         };
         _remoteQrBox = new PictureBox { Dock = DockStyle.Fill, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.White };
         remoteQrFrame.Controls.Add(_remoteQrBox);
 
-        var remoteTitle = MakePrimaryLabel("One-Time Remote Code", 14.5f, FontStyle.Bold, new Point(276, 28));
+        var remoteTitle = MakePrimaryLabel("One-Time Remote Code", 14f, FontStyle.Bold, new Point(272, 26));
         _remoteStatusLabel = new Label
         {
             Text = string.IsNullOrWhiteSpace(_remoteRelay.RelayUrl)
@@ -356,34 +365,34 @@ public sealed class MainDashboardForm : Form
             Font = LinklyTheme.UiFont(9f),
             ForeColor = LinklyTheme.Amber,
             BackColor = Color.Transparent,
-            Location = new Point(276, 60),
-            Size = new Size(424, 36)
+            Location = new Point(272, 58),
+            Size = new Size(440, 36)
         };
         _remoteCodeLabel = new Label
         {
             Text = "---- ----",
-            Font = LinklyTheme.MonoFont(21f, FontStyle.Bold),
+            Font = LinklyTheme.MonoFont(20f, FontStyle.Bold),
             ForeColor = LinklyTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Location = new Point(274, 106),
-            Size = new Size(216, 38)
+            Location = new Point(270, 102),
+            Size = new Size(216, 36)
         };
         _bodyPrimaryLabels.Add(_remoteCodeLabel);
         _remoteCountdownLabel = new Label
         {
             Text = "--:--",
-            Font = LinklyTheme.MonoFont(10.5f, FontStyle.Bold),
+            Font = LinklyTheme.MonoFont(10f, FontStyle.Bold),
             ForeColor = LinklyTheme.TextSecondary,
             BackColor = Color.Transparent,
-            Location = new Point(500, 114),
-            Size = new Size(80, 24)
+            Location = new Point(496, 110),
+            Size = new Size(80, 22)
         };
         _bodySecondaryLabels.Add(_remoteCountdownLabel);
 
-        _refreshCodeBtn = MakeCapsuleButton("New Code", new Point(276, 158), new Size(124, 38));
+        _refreshCodeBtn = MakeCapsuleButton("New Code", new Point(272, 152), new Size(118, 34));
         _refreshCodeBtn.Click += (_, _) => _remoteRelay.RefreshPairingCode();
 
-        var copyRemoteBtn = MakeCapsuleButton("Copy Remote Link", new Point(410, 158), new Size(166, 38), isPrimary: true);
+        var copyRemoteBtn = MakeCapsuleButton("Copy Remote Link", new Point(400, 152), new Size(162, 34), isPrimary: true);
         copyRemoteBtn.Click += (_, _) =>
         {
             if (!string.IsNullOrEmpty(_currentRemoteUri))
@@ -393,7 +402,7 @@ public sealed class MainDashboardForm : Form
                 AppendLog("REMOTE", "Copied remote pairing link to clipboard");
             }
         };
-        var goRelaySettingsBtn = MakeCapsuleButton("Remote Settings", new Point(276, 208), new Size(148, 36));
+        var goRelaySettingsBtn = MakeCapsuleButton("Remote Settings", new Point(272, 198), new Size(144, 34));
         goRelaySettingsBtn.Click += (_, _) => SelectSection(DashboardSection.Settings);
 
         _remoteQrContainer.Controls.AddRange(new Control[]
@@ -406,31 +415,31 @@ public sealed class MainDashboardForm : Form
 
         var activeStatusCard = new GlassCard
         {
-            Location = new Point(0, 474),
-            Size = new Size(740, 162),
-            CornerRadius = 24,
+            Location = new Point(0, 454),
+            Size = new Size(760, 154),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
         _sessionBadge = new LiquidPillBadge
         {
-            Text = "NOT CONNECTED",
+            Text = "Phone · Ready to connect",
             DotColor = LinklyTheme.Amber,
-            Location = new Point(22, 18),
-            Size = new Size(184, 28)
+            Location = new Point(20, 16),
+            Size = new Size(256, 28)
         };
         _connValueLabel = new Label
         {
             Text = "Ready for your phone",
-            Font = LinklyTheme.UiFont(13f, FontStyle.Bold),
+            Font = LinklyTheme.UiFont(12.5f, FontStyle.Bold),
             ForeColor = LinklyTheme.TextPrimary,
             BackColor = Color.Transparent,
-            Location = new Point(22, 54),
-            Size = new Size(470, 26)
+            Location = new Point(20, 52),
+            Size = new Size(490, 24)
         };
         _bodyPrimaryLabels.Add(_connValueLabel);
-        _transportValueLabel = MakeSecondaryLabel("Connect over Wi-Fi, USB cable, or Worldwide", 9.5f, new Point(22, 84), new Size(470, 22));
-        _usbValueLabel = MakeMutedLabel(initialUsb, 8.5f, new Point(22, 110), new Size(470, 20));
-        var releaseAllConnBtn = MakeCapsuleButton("Release Held Keys", new Point(544, 62), new Size(172, 40), isDanger: true);
+        _transportValueLabel = MakeSecondaryLabel("Connect over Wi-Fi, USB cable, or Worldwide", 9.5f, new Point(20, 82), new Size(490, 22));
+        _usbValueLabel = MakeMutedLabel(initialUsb, 8.5f, new Point(20, 108), new Size(490, 20));
+        var releaseAllConnBtn = MakeCapsuleButton("Release Held Keys", new Point(564, 58), new Size(172, 36), isDanger: true);
         releaseAllConnBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
         releaseAllConnBtn.Click += (_, _) =>
         {
@@ -442,24 +451,23 @@ public sealed class MainDashboardForm : Form
         _sectionPanels[(int)DashboardSection.Connection].Controls.AddRange(new Control[] { connHeader, pairModeRow, qrGlassCard, activeStatusCard });
 
         // =========================================================================
-        // SECTION 1: KEYBOARD & MOUSE
+        // SECTION 1: KEYBOARD & MOUSE + PC -> PHONE CLIPBOARD SYNC
         // =========================================================================
-        var kmHeader = MakeSectionHeading("Keyboard & Mouse", "Send reliable text to your phone and manage stylus input");
+        var kmHeader = MakeSectionHeading("Keyboard & Mouse", "Send text or PC clipboard content directly to your phone");
 
         var textCard = new GlassCard
         {
-            Location = new Point(0, 70),
-            Size = new Size(740, 152),
-            CornerRadius = 22,
-            AccentGlow = true,
+            Location = new Point(0, 68),
+            Size = new Size(760, 160),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var textTitle = MakePrimaryLabel("Send Text to Phone", 11.5f, FontStyle.Bold, new Point(22, 18));
-        var textSub = MakeSecondaryLabel("Text clears automatically once your phone confirms delivery.", 8.5f, new Point(22, 44), new Size(560, 18));
+        var textTitle = MakePrimaryLabel("Send Text & Clipboard to Phone", 11f, FontStyle.Bold, new Point(20, 16));
+        var textSub = MakeSecondaryLabel("Typed text clears automatically once your phone confirms delivery.", 8.5f, new Point(20, 40), new Size(560, 18));
         _quickTextBox = new TextBox
         {
-            Location = new Point(22, 76),
-            Size = new Size(444, 30),
+            Location = new Point(20, 72),
+            Size = new Size(372, 30),
             BackColor = LinklyTheme.GlassInputBg,
             ForeColor = LinklyTheme.TextPrimary,
             BorderStyle = BorderStyle.FixedSingle,
@@ -474,38 +482,42 @@ public sealed class MainDashboardForm : Form
                 _ = SendConfirmedTextAsync();
             }
         };
-        _sendTextBtn = MakeCapsuleButton("Send Text", new Point(478, 72), new Size(116, 36), isPrimary: true);
+        _sendTextBtn = MakeCapsuleButton("Send Text", new Point(404, 68), new Size(108, 34), isPrimary: true);
         _sendTextBtn.Click += (_, _) => _ = SendConfirmedTextAsync();
+
+        _pushClipboardBtn = MakeCapsuleButton("Send PC Clipboard", new Point(520, 68), new Size(148, 34));
+        _pushClipboardBtn.Click += (_, _) => _ = PushPcClipboardToPhoneAsync();
+
         _textAckBadge = new LiquidPillBadge
         {
             Text = "Ready",
             DotColor = LinklyTheme.TextMuted,
-            Location = new Point(604, 75),
-            Size = new Size(114, 30)
+            Location = new Point(20, 114),
+            Size = new Size(180, 28)
         };
-        textCard.Controls.AddRange(new Control[] { textTitle, textSub, _quickTextBox, _sendTextBtn, _textAckBadge });
+        textCard.Controls.AddRange(new Control[] { textTitle, textSub, _quickTextBox, _sendTextBtn, _pushClipboardBtn, _textAckBadge });
 
         var inputCard = new GlassCard
         {
-            Location = new Point(0, 238),
-            Size = new Size(740, 168),
-            CornerRadius = 22,
+            Location = new Point(0, 244),
+            Size = new Size(760, 152),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var inputTitle = MakePrimaryLabel("Stylus & Pointer Controls", 11.5f, FontStyle.Bold, new Point(22, 18));
+        var inputTitle = MakePrimaryLabel("Stylus & Pointer Controls", 11f, FontStyle.Bold, new Point(20, 16));
         _penBackendLabel = new Label
         {
             Text = $"Stylus Mode: {_input.Pen.ActiveBackendLabel}",
             Font = LinklyTheme.UiFont(9.5f),
             ForeColor = LinklyTheme.Emerald,
             BackColor = Color.Transparent,
-            Location = new Point(22, 50),
+            Location = new Point(20, 46),
             Size = new Size(460, 22)
         };
-        _penModeBtn = MakeCapsuleButton("Pen Mode: Windows Ink", new Point(22, 90), new Size(214, 40), isPrimary: true);
+        _penModeBtn = MakeCapsuleButton("Pen Mode: Windows Ink", new Point(20, 86), new Size(206, 36), isPrimary: true);
         _penModeBtn.Click += (_, _) => TogglePenMode();
 
-        var releaseKmBtn = MakeCapsuleButton("Release Held Keys", new Point(250, 90), new Size(188, 40), isDanger: true);
+        var releaseKmBtn = MakeCapsuleButton("Release Held Keys", new Point(238, 86), new Size(176, 36), isDanger: true);
         releaseKmBtn.Click += (_, _) =>
         {
             _input.ReleaseAll();
@@ -518,35 +530,34 @@ public sealed class MainDashboardForm : Form
         // =========================================================================
         // SECTION 2: FILE SHARING
         // =========================================================================
-        var filesHeader = MakeSectionHeading("File Sharing", "Send files back and forth between your phone and Downloads\\Linkly Received");
+        var filesHeader = MakeSectionHeading("File Sharing", "Transfer files between your phone and Downloads\\Linkly Received");
 
         var filesTopCard = new GlassCard
         {
-            Location = new Point(0, 70),
-            Size = new Size(740, 134),
-            CornerRadius = 22,
-            AccentGlow = true,
+            Location = new Point(0, 68),
+            Size = new Size(760, 130),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var sendFileBtn = MakeCapsuleButton("Send File to Phone...", new Point(22, 18), new Size(192, 40), isPrimary: true);
+        var sendFileBtn = MakeCapsuleButton("Send File to Phone...", new Point(20, 16), new Size(188, 36), isPrimary: true);
         sendFileBtn.Click += (_, _) => PickAndSendFiles();
 
-        var openFolderBtn = MakeCapsuleButton("Open Received Folder", new Point(226, 18), new Size(188, 40));
+        var openFolderBtn = MakeCapsuleButton("Open Received Folder", new Point(220, 16), new Size(184, 36));
         openFolderBtn.Click += (_, _) => OpenReceivedFolder();
 
         _fileStatusLabel = new Label
         {
             Text = "Ready — drag and drop files anywhere onto this window",
             Font = LinklyTheme.UiFont(9f),
-            ForeColor = LinklyTheme.AccentBlue,
+            ForeColor = LinklyTheme.AccentPrimary,
             BackColor = Color.Transparent,
-            Location = new Point(22, 72),
-            Size = new Size(690, 20)
+            Location = new Point(20, 68),
+            Size = new Size(710, 20)
         };
         _fileProgressBar = new LiquidProgressBar
         {
-            Location = new Point(22, 100),
-            Size = new Size(694, 12),
+            Location = new Point(20, 96),
+            Size = new Size(716, 8),
             Value = 0,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
@@ -554,14 +565,14 @@ public sealed class MainDashboardForm : Form
 
         var filesListCard = new GlassCard
         {
-            Location = new Point(0, 220),
-            Size = new Size(740, 420),
-            CornerRadius = 22,
+            Location = new Point(0, 214),
+            Size = new Size(760, 424),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
         _fileFilterCombo = new ComboBox
         {
-            Location = new Point(22, 16),
+            Location = new Point(20, 16),
             Size = new Size(140, 28),
             DropDownStyle = ComboBoxStyle.DropDownList,
             BackColor = LinklyTheme.GlassInputBg,
@@ -572,19 +583,19 @@ public sealed class MainDashboardForm : Form
         _fileFilterCombo.SelectedIndex = 0;
         _fileFilterCombo.SelectedIndexChanged += (_, _) => RefreshTransferList();
 
-        _pauseResumeBtn = MakeCapsuleButton("Pause", new Point(176, 14), new Size(96, 32));
+        _pauseResumeBtn = MakeCapsuleButton("Pause", new Point(172, 14), new Size(92, 30));
         _pauseResumeBtn.Click += (_, _) => ToggleSelectedTransferPause();
 
-        _cancelTransferBtn = MakeCapsuleButton("Cancel", new Point(282, 14), new Size(96, 32), isDanger: true);
+        _cancelTransferBtn = MakeCapsuleButton("Cancel", new Point(274, 14), new Size(92, 30), isDanger: true);
         _cancelTransferBtn.Click += (_, _) => CancelSelectedTransfer();
 
-        _retryTransferBtn = MakeCapsuleButton("Retry", new Point(388, 14), new Size(96, 32), isPrimary: true);
+        _retryTransferBtn = MakeCapsuleButton("Retry", new Point(376, 14), new Size(92, 30), isPrimary: true);
         _retryTransferBtn.Click += (_, _) => RetrySelectedTransfer();
 
         _transferListBox = new ListBox
         {
-            Location = new Point(22, 60),
-            Size = new Size(694, 336),
+            Location = new Point(20, 58),
+            Size = new Size(716, 344),
             BackColor = LinklyTheme.GlassInputBg,
             ForeColor = LinklyTheme.TextPrimary,
             Font = LinklyTheme.UiFont(9f),
@@ -597,17 +608,17 @@ public sealed class MainDashboardForm : Form
         _sectionPanels[(int)DashboardSection.FileSharing].Controls.AddRange(new Control[] { filesHeader, filesTopCard, filesListCard });
 
         // =========================================================================
-        // SECTION 3: REMOTE CONTROL (Clean upcoming preview)
+        // SECTION 3: REMOTE CONTROL
         // =========================================================================
-        var rcHeader = MakeSectionHeading("Remote Control", "View and control your PC display directly from your phone");
+        var rcHeader = MakeSectionHeading("Remote Control", "View and interact with your PC display directly from your phone");
         var rcCard = MakeRoadmapCard(
             "COMING SOON",
-            "Live Remote Screen Control",
-            "Low-latency screen streaming and direct touch control are coming in a future update. Your keyboard, touchpad, pen, webcam, and file transfers are live today.");
+            "Live Remote Desktop View",
+            "Low-latency screen viewing and touch control are coming in the next update. Media playback, lock PC, keyboard, trackpad, stylus, webcam, and file transfers are live today.");
         _sectionPanels[(int)DashboardSection.RemoteControl].Controls.AddRange(new Control[] { rcHeader, rcCard });
 
         // =========================================================================
-        // SECTION 4: SECOND SCREEN (Clean upcoming preview)
+        // SECTION 4: SECOND SCREEN
         // =========================================================================
         var ssHeader = MakeSectionHeading("Second Screen", "Extend your Windows desktop onto your phone or tablet");
         var ssCard = MakeRoadmapCard(
@@ -622,91 +633,115 @@ public sealed class MainDashboardForm : Form
         var camHeader = MakeSectionHeading("Camera & Microphone", "Use your phone camera smoothly in video calls and streaming apps");
         var camCard = new GlassCard
         {
-            Location = new Point(0, 70),
-            Size = new Size(740, 210),
-            CornerRadius = 24,
-            AccentGlow = true,
+            Location = new Point(0, 68),
+            Size = new Size(760, 190),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var camTitle = MakePrimaryLabel("Phone Camera Preview", 13.5f, FontStyle.Bold, new Point(22, 22));
+        var camTitle = MakePrimaryLabel("Phone Camera Preview", 12.5f, FontStyle.Bold, new Point(20, 18));
         _webcamStatusBadge = new LiquidPillBadge
         {
             Text = "Idle — open Webcam on your phone to start",
             DotColor = LinklyTheme.TextMuted,
-            Location = new Point(22, 58),
-            Size = new Size(440, 30)
+            Location = new Point(20, 52),
+            Size = new Size(420, 28)
         };
-        var openWebcamBtn = MakeCapsuleButton("Open Virtual Webcam Preview", new Point(22, 108), new Size(256, 42), isPrimary: true);
+        var openWebcamBtn = MakeCapsuleButton("Open Virtual Webcam Preview", new Point(20, 100), new Size(248, 38), isPrimary: true);
         openWebcamBtn.Click += (_, _) => _openWebcamAction();
 
         camCard.Controls.AddRange(new Control[] { camTitle, _webcamStatusBadge, openWebcamBtn });
         _sectionPanels[(int)DashboardSection.CameraMic].Controls.AddRange(new Control[] { camHeader, camCard });
 
         // =========================================================================
-        // SECTION 6: SETTINGS (1-Tap Theme Switcher + Remote Server + Advanced Diagnostics)
+        // SECTION 6: SETTINGS (Windows 11 Settings-Style 64px Grouped Rows)
         // =========================================================================
-        var setHeader = MakeSectionHeading("Settings", "Customize Liquid Glass appearance, remote access, and trusted devices");
+        var setHeader = MakeSectionHeading("Settings", "Customize Windows 11 appearance, clipboard sync, remote access, and diagnostics");
 
-        var themeCard = new GlassCard
+        var themeRow = new GlassCard
         {
-            Location = new Point(0, 70),
-            Size = new Size(740, 114),
-            CornerRadius = 22,
-            AccentGlow = true,
+            Location = new Point(0, 68),
+            Size = new Size(760, 74),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var themeTitle = MakePrimaryLabel("Appearance Theme", 11f, FontStyle.Bold, new Point(22, 16));
-        var themeSub = MakeSecondaryLabel("Switch instantly between airy Crystal Light and dark Midnight Liquid.", 8.5f, new Point(22, 40), new Size(430, 18));
-        _crystalLightBtn = MakeCapsuleButton("Crystal Light", new Point(22, 66), new Size(156, 36), isPrimary: true);
-        _crystalLightBtn.Click += (_, _) => ApplyTheme(LinklyThemeMode.CrystalLight);
-        _midnightLiquidBtn = MakeCapsuleButton("Midnight Liquid", new Point(188, 66), new Size(164, 36));
-        _midnightLiquidBtn.Click += (_, _) => ApplyTheme(LinklyThemeMode.MidnightLiquid);
-        themeCard.Controls.AddRange(new Control[] { themeTitle, themeSub, _crystalLightBtn, _midnightLiquidBtn });
+        themeRow.Controls.Add(MakePrimaryLabel("Appearance Theme", 10.5f, FontStyle.Bold, new Point(20, 14)));
+        themeRow.Controls.Add(MakeSecondaryLabel("Follow Windows Light/Dark or pick manually", 8.5f, new Point(20, 38), new Size(340, 20)));
+        _systemThemeBtn = MakeCapsuleButton("System", new Point(458, 19), new Size(88, 34), isPrimary: true);
+        _systemThemeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _systemThemeBtn.Click += (_, _) => ApplyTheme(LinklyThemeMode.System);
+        _lightThemeBtn = MakeCapsuleButton("Light", new Point(554, 19), new Size(88, 34));
+        _lightThemeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _lightThemeBtn.Click += (_, _) => ApplyTheme(LinklyThemeMode.Light);
+        _darkThemeBtn = MakeCapsuleButton("Dark", new Point(650, 19), new Size(88, 34));
+        _darkThemeBtn.Anchor = AnchorStyles.Top | AnchorStyles.Right;
+        _darkThemeBtn.Click += (_, _) => ApplyTheme(LinklyThemeMode.Dark);
+        themeRow.Controls.AddRange(new Control[] { _systemThemeBtn, _lightThemeBtn, _darkThemeBtn });
+
+        var clipSyncRow = new GlassCard
+        {
+            Location = new Point(0, 152),
+            Size = new Size(760, 64),
+            CornerRadius = 10,
+            Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
+        };
+        clipSyncRow.Controls.Add(MakePrimaryLabel("Universal Clipboard Sync", 10.5f, FontStyle.Bold, new Point(20, 12)));
+        clipSyncRow.Controls.Add(MakeSecondaryLabel("Automatically copy new PC text onto your phone clipboard", 8.5f, new Point(20, 36), new Size(440, 18)));
+        _autoSyncClipChk = new CheckBox
+        {
+            Text = "Auto-sync",
+            Checked = false,
+            ForeColor = LinklyTheme.TextPrimary,
+            BackColor = Color.Transparent,
+            Font = LinklyTheme.UiFont(9f, FontStyle.Bold),
+            Location = new Point(628, 20),
+            Anchor = AnchorStyles.Top | AnchorStyles.Right,
+            AutoSize = true
+        };
+        _autoSyncClipChk.CheckedChanged += (_, _) => _autoSyncClipboard = _autoSyncClipChk.Checked;
+        clipSyncRow.Controls.Add(_autoSyncClipChk);
 
         var relaySettingsCard = new GlassCard
         {
-            Location = new Point(0, 198),
-            Size = new Size(740, 260),
-            CornerRadius = 22,
+            Location = new Point(0, 226),
+            Size = new Size(760, 240),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var relayLbl = MakePrimaryLabel("Worldwide Remote Server", 11f, FontStyle.Bold, new Point(22, 18));
+        var relayLbl = MakePrimaryLabel("Worldwide Remote Server", 10.5f, FontStyle.Bold, new Point(20, 16));
         _relayUrlBox = new TextBox
         {
-            Location = new Point(22, 48),
-            Size = new Size(560, 28),
+            Location = new Point(20, 46),
+            Size = new Size(582, 28),
             BackColor = LinklyTheme.GlassInputBg,
             ForeColor = LinklyTheme.TextPrimary,
             BorderStyle = BorderStyle.FixedSingle,
             PlaceholderText = "Enter your remote server URL...",
             Text = _remoteRelay.RelayUrl
         };
-        _connectRelayBtn = MakeCapsuleButton("Connect", new Point(594, 46), new Size(122, 32), isPrimary: true);
+        _connectRelayBtn = MakeCapsuleButton("Connect", new Point(614, 44), new Size(124, 30), isPrimary: true);
         _connectRelayBtn.Click += (_, _) => _remoteRelay.ConfigureAndConnect(_relayUrlBox.Text);
 
         _settingsRelayStatusLabel = new Label
         {
-            Text = string.IsNullOrWhiteSpace(_remoteRelay.RelayUrl)
-                ? "Not configured"
-                : "Connecting...",
+            Text = string.IsNullOrWhiteSpace(_remoteRelay.RelayUrl) ? "Not configured" : "Connecting...",
             Font = LinklyTheme.UiFont(8.5f),
             ForeColor = LinklyTheme.Amber,
             BackColor = Color.Transparent,
-            Location = new Point(22, 82),
-            Size = new Size(690, 20)
+            Location = new Point(20, 78),
+            Size = new Size(710, 20)
         };
-        var trustedLbl = MakeSecondaryLabel("Authorized Devices", 9.5f, new Point(22, 108), new Size(260, 20));
+        var trustedLbl = MakeSecondaryLabel("Authorized Devices", 9.5f, new Point(20, 102), new Size(260, 20));
         trustedLbl.Font = LinklyTheme.UiFont(9.5f, FontStyle.Bold);
         _trustedDevicesList = new ListBox
         {
-            Location = new Point(22, 132),
-            Size = new Size(560, 106),
+            Location = new Point(20, 126),
+            Size = new Size(582, 96),
             BackColor = LinklyTheme.GlassInputBg,
             ForeColor = LinklyTheme.TextPrimary,
             Font = LinklyTheme.UiFont(9f),
             BorderStyle = BorderStyle.FixedSingle
         };
-        _revokeDeviceBtn = MakeCapsuleButton("Remove", new Point(594, 132), new Size(122, 36), isDanger: true);
+        _revokeDeviceBtn = MakeCapsuleButton("Remove", new Point(614, 126), new Size(124, 34), isDanger: true);
         _revokeDeviceBtn.Click += (_, _) => RevokeSelectedRemoteDevice();
 
         relaySettingsCard.Controls.AddRange(new Control[]
@@ -717,27 +752,27 @@ public sealed class MainDashboardForm : Form
 
         var prefsCard = new GlassCard
         {
-            Location = new Point(0, 472),
-            Size = new Size(740, 180),
-            CornerRadius = 22,
+            Location = new Point(0, 476),
+            Size = new Size(760, 152),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
-        var prefsTitle = MakePrimaryLabel("System & Advanced Diagnostics", 11f, FontStyle.Bold, new Point(22, 16));
-        var backdropLbl = MakeSecondaryLabel(
-            WindowGlassHelper.IsWindows11OrNewer ? "Window Glass Material" : "Surface Fallback",
-            9f,
-            new Point(22, 48),
-            new Size(220, 22));
+        var backdropLbl = MakePrimaryLabel(
+            WindowGlassHelper.IsWindows11OrNewer ? "Window Material" : "Surface Style",
+            10f,
+            FontStyle.Bold,
+            new Point(20, 18));
         _backdropCombo = new ComboBox
         {
-            Location = new Point(250, 44),
-            Size = new Size(216, 26),
+            Location = new Point(518, 16),
+            Size = new Size(220, 26),
             DropDownStyle = ComboBoxStyle.DropDownList,
             BackColor = LinklyTheme.GlassInputBg,
             ForeColor = LinklyTheme.TextPrimary,
-            FlatStyle = FlatStyle.Flat
+            FlatStyle = FlatStyle.Flat,
+            Anchor = AnchorStyles.Top | AnchorStyles.Right
         };
-        _backdropCombo.Items.AddRange(new object[] { "Mica (Subtle Glass)", "Acrylic (Translucent)", "Mica Alt (Tinted)" });
+        _backdropCombo.Items.AddRange(new object[] { "Mica (Default)", "Acrylic", "Mica Alt" });
         _backdropCombo.SelectedIndex = 0;
         _backdropCombo.SelectedIndexChanged += (_, _) => WindowGlassHelper.ApplyBackdrop(this, _backdropCombo.SelectedIndex);
 
@@ -748,23 +783,22 @@ public sealed class MainDashboardForm : Form
             ForeColor = LinklyTheme.TextPrimary,
             BackColor = Color.Transparent,
             Font = LinklyTheme.UiFont(9f),
-            Location = new Point(22, 84),
+            Location = new Point(20, 56),
             AutoSize = true
         };
         _trayChk.CheckedChanged += (_, _) => _minimizeToTrayOnClose = _trayChk.Checked;
 
-        var openDiagBtn = MakeCapsuleButton("Open Advanced Diagnostics...", new Point(22, 122), new Size(242, 38));
+        var openDiagBtn = MakeCapsuleButton("Advanced Diagnostics  ›", new Point(20, 96), new Size(232, 36));
         openDiagBtn.Click += (_, _) => OpenDiagnosticsModal();
-
         var diagDesc = MakeMutedLabel(
-            "Inspect raw network adapters, ports, certificate fingerprint, and packet telemetry.",
+            "Network adapters, ports, security fingerprint, and packet telemetry.",
             8.5f,
-            new Point(276, 126),
-            new Size(440, 34));
+            new Point(266, 102),
+            new Size(460, 28));
 
-        prefsCard.Controls.AddRange(new Control[] { prefsTitle, backdropLbl, _backdropCombo, _trayChk, openDiagBtn, diagDesc });
+        prefsCard.Controls.AddRange(new Control[] { backdropLbl, _backdropCombo, _trayChk, openDiagBtn, diagDesc });
 
-        _sectionPanels[(int)DashboardSection.Settings].Controls.AddRange(new Control[] { setHeader, themeCard, relaySettingsCard, prefsCard });
+        _sectionPanels[(int)DashboardSection.Settings].Controls.AddRange(new Control[] { setHeader, themeRow, clipSyncRow, relaySettingsCard, prefsCard });
 
         Controls.Add(_stage);
         Controls.Add(_sidebar);
@@ -773,12 +807,16 @@ public sealed class MainDashboardForm : Form
         _countdownTimer.Tick += (_, _) => RefreshCountdownLabel();
         _countdownTimer.Start();
 
+        _clipboardSyncTimer = new System.Windows.Forms.Timer { Interval = 900 };
+        _clipboardSyncTimer.Tick += (_, _) => PollPcClipboardForAutoSync();
+        _clipboardSyncTimer.Start();
+
         _transfers.AddRange(_tlsServer.TransferHistory);
         RefreshTransferList();
         RefreshTrustedDevices(_remoteRelay.TrustedDevices);
         LoadAdapters();
         UpdatePenBackend(_input.Pen.ActiveBackendLabel);
-        ApplyTheme(LinklyThemeMode.CrystalLight);
+        ApplyTheme(LinklyThemeMode.System);
         AppendLog("READY", $"Agent ready · Pen mode: {_input.Pen.ActiveBackendLabel}");
     }
 
@@ -791,7 +829,6 @@ public sealed class MainDashboardForm : Form
     private void ApplyTheme(LinklyThemeMode mode)
     {
         LinklyTheme.SetTheme(mode);
-        bool dark = LinklyTheme.IsDark;
 
         BackColor = LinklyTheme.BgTop;
         ForeColor = LinklyTheme.TextPrimary;
@@ -801,6 +838,7 @@ public sealed class MainDashboardForm : Form
         _brandSub.ForeColor = LinklyTheme.TextMuted;
         _sidebarTransportLabel.ForeColor = LinklyTheme.TextSecondary;
         _trayChk.ForeColor = LinklyTheme.TextPrimary;
+        _autoSyncClipChk.ForeColor = LinklyTheme.TextPrimary;
 
         foreach (var l in _headingTitles) l.ForeColor = LinklyTheme.TextPrimary;
         foreach (var l in _headingSubtitles) l.ForeColor = LinklyTheme.TextSecondary;
@@ -814,8 +852,9 @@ public sealed class MainDashboardForm : Form
             box.ForeColor = LinklyTheme.TextPrimary;
         }
 
-        _crystalLightBtn.IsPrimaryAccent = !dark;
-        _midnightLiquidBtn.IsPrimaryAccent = dark;
+        _systemThemeBtn.IsPrimaryAccent = mode == LinklyThemeMode.System;
+        _lightThemeBtn.IsPrimaryAccent = mode == LinklyThemeMode.Light;
+        _darkThemeBtn.IsPrimaryAccent = mode == LinklyThemeMode.Dark;
 
         if (IsHandleCreated)
         {
@@ -855,7 +894,7 @@ public sealed class MainDashboardForm : Form
 
         _diagnosticsModal = new Form
         {
-            Text = "Linkly — Advanced Network & Packet Diagnostics",
+            Text = "Linkly — Advanced Diagnostics",
             Size = new Size(700, 580),
             MinimumSize = new Size(580, 480),
             StartPosition = FormStartPosition.CenterParent,
@@ -870,15 +909,14 @@ public sealed class MainDashboardForm : Form
         {
             Location = new Point(18, 18),
             Size = new Size(648, 212),
-            CornerRadius = 20,
-            AccentGlow = true,
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
         var ipHeader = new Label
         {
             Text = "Network Adapter IP (WSL & Virtual Adapters Filtered)",
             Font = LinklyTheme.UiFont(9f, FontStyle.Bold),
-            ForeColor = LinklyTheme.AccentBlue,
+            ForeColor = LinklyTheme.AccentPrimary,
             BackColor = Color.Transparent,
             Location = new Point(18, 14),
             AutoSize = true
@@ -935,7 +973,7 @@ public sealed class MainDashboardForm : Form
         {
             Location = new Point(18, 244),
             Size = new Size(648, 276),
-            CornerRadius = 20,
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right
         };
         var logTitle = new Label
@@ -965,8 +1003,100 @@ public sealed class MainDashboardForm : Form
             adapterCard.Controls.Remove(_diagUriLabel);
             adapterCard.Controls.Remove(_diagPacketsLabel);
             logCard.Controls.Remove(_logList);
+            _diagnosticsModal = null;
         };
         _diagnosticsModal.Show(this);
+    }
+
+    public void UpdatePhoneBattery(byte percent, bool isCharging)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired)
+        {
+            if (!IsHandleCreated) return;
+            BeginInvoke(() => UpdatePhoneBattery(percent, isCharging));
+            return;
+        }
+        _phoneBatteryPct = percent;
+        _phoneCharging = isCharging;
+        RefreshBatteryStatusPills();
+    }
+
+    private void RefreshBatteryStatusPills()
+    {
+        if (!_isPhoneConnected)
+        {
+            _sessionBadge.DotColor = LinklyTheme.Amber;
+            _sessionBadge.Text = "Phone · Ready to connect";
+            _sessionBadge.Invalidate();
+            _sidebarStatusBadge.DotColor = LinklyTheme.Amber;
+            _sidebarStatusBadge.Text = "Phone · Ready";
+            _sidebarStatusBadge.Invalidate();
+            return;
+        }
+
+        string pillText = _phoneBatteryPct is { } pct
+            ? (_phoneCharging ? $"Phone · {pct}% Charging · Connected" : $"Phone · {pct}% · Connected")
+            : "Phone · Connected";
+        string railText = _phoneBatteryPct is { } rPct
+            ? (_phoneCharging ? $"Phone · {rPct}% Chg" : $"Phone · {rPct}%")
+            : "Phone · Connected";
+
+        _sessionBadge.DotColor = LinklyTheme.Emerald;
+        _sessionBadge.Text = pillText;
+        _sessionBadge.Invalidate();
+
+        _sidebarStatusBadge.DotColor = LinklyTheme.Emerald;
+        _sidebarStatusBadge.Text = railText;
+        _sidebarStatusBadge.Invalidate();
+    }
+
+    private void PollPcClipboardForAutoSync()
+    {
+        if (!_autoSyncClipboard || !_isPhoneConnected) return;
+        try
+        {
+            if (!Clipboard.ContainsText()) return;
+            string current = Clipboard.GetText();
+            if (string.IsNullOrWhiteSpace(current) || current == _lastPushedClipboardText || current.Length > 16000) return;
+            _lastPushedClipboardText = current;
+            _ = _tlsServer.SendClipboardTextToPhoneAsync(current);
+        }
+        catch
+        {
+        }
+    }
+
+    private async Task PushPcClipboardToPhoneAsync()
+    {
+        string text = "";
+        try
+        {
+            if (Clipboard.ContainsText()) text = Clipboard.GetText();
+        }
+        catch
+        {
+        }
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            _textAckBadge.DotColor = LinklyTheme.Amber;
+            _textAckBadge.Text = "Clipboard empty";
+            _textAckBadge.Invalidate();
+            return;
+        }
+
+        _pushClipboardBtn.Enabled = false;
+        _lastPushedClipboardText = text;
+        bool ok = await _tlsServer.SendClipboardTextToPhoneAsync(text);
+        if (IsDisposed) return;
+
+        BeginInvoke(() =>
+        {
+            _pushClipboardBtn.Enabled = true;
+            _textAckBadge.DotColor = ok ? LinklyTheme.Emerald : LinklyTheme.Rose;
+            _textAckBadge.Text = ok ? "Clipboard Sent" : "Connect Phone First";
+            _textAckBadge.Invalidate();
+        });
     }
 
     public void UpdateRelayStatus(string status, bool connectedToRelay)
@@ -985,16 +1115,12 @@ public sealed class MainDashboardForm : Form
         _settingsRelayStatusLabel.Text = status;
         if (status.StartsWith("Connected · Remote", StringComparison.Ordinal))
         {
-            _sessionBadge.DotColor = LinklyTheme.Emerald;
-            _sessionBadge.Text = "CONNECTED";
-            _sessionBadge.Invalidate();
+            _isPhoneConnected = true;
             _connValueLabel.Text = status;
             _connValueLabel.ForeColor = LinklyTheme.Emerald;
-            _transportValueLabel.Text = "Connected via Worldwide Link";
-            _sidebarStatusBadge.DotColor = LinklyTheme.Emerald;
-            _sidebarStatusBadge.Text = "Connected";
-            _sidebarStatusBadge.Invalidate();
+            _transportValueLabel.Text = "Connected Worldwide";
             _sidebarTransportLabel.Text = "Worldwide Link";
+            RefreshBatteryStatusPills();
         }
     }
 
@@ -1076,10 +1202,10 @@ public sealed class MainDashboardForm : Form
             Font = LinklyTheme.UiFont(9.5f)
         };
         bool approved = false;
-        var approveBtn = MakeCapsuleButton("Approve", new Point(22, 130), new Size(190, 40), isPrimary: true);
+        var approveBtn = MakeCapsuleButton("Approve", new Point(22, 130), new Size(190, 38), isPrimary: true);
         approveBtn.Click += (_, _) => { approved = true; dialog.Close(); };
 
-        var denyBtn = MakeCapsuleButton("Deny", new Point(224, 130), new Size(190, 40), isDanger: true);
+        var denyBtn = MakeCapsuleButton("Deny", new Point(224, 130), new Size(190, 38), isDanger: true);
         denyBtn.Click += (_, _) => { approved = false; dialog.Close(); };
 
         dialog.Controls.AddRange(new Control[] { msg, approveBtn, denyBtn });
@@ -1186,13 +1312,13 @@ public sealed class MainDashboardForm : Form
         };
 
         FileOverwriteChoice chosen = FileOverwriteChoice.Rename;
-        var overwriteBtn = MakeCapsuleButton("Overwrite", new Point(22, 98), new Size(118, 38), isPrimary: true);
+        var overwriteBtn = MakeCapsuleButton("Overwrite", new Point(22, 98), new Size(118, 36), isPrimary: true);
         overwriteBtn.Click += (_, _) => { chosen = FileOverwriteChoice.Overwrite; dialog.DialogResult = DialogResult.OK; dialog.Close(); };
 
-        var renameBtn = MakeCapsuleButton("Auto-Rename", new Point(150, 98), new Size(128, 38));
+        var renameBtn = MakeCapsuleButton("Auto-Rename", new Point(150, 98), new Size(128, 36));
         renameBtn.Click += (_, _) => { chosen = FileOverwriteChoice.Rename; dialog.DialogResult = DialogResult.OK; dialog.Close(); };
 
-        var skipBtn = MakeCapsuleButton("Skip", new Point(288, 98), new Size(114, 38), isDanger: true);
+        var skipBtn = MakeCapsuleButton("Skip", new Point(288, 98), new Size(114, 36), isDanger: true);
         skipBtn.Click += (_, _) => { chosen = FileOverwriteChoice.Skip; dialog.DialogResult = DialogResult.OK; dialog.Close(); };
 
         dialog.Controls.AddRange(new Control[] { msg, overwriteBtn, renameBtn, skipBtn });
@@ -1294,27 +1420,22 @@ public sealed class MainDashboardForm : Form
             return;
         }
 
-        bool connected = !string.Equals(clientLabel, "Disconnected", StringComparison.OrdinalIgnoreCase);
-        _sessionBadge.DotColor = connected ? LinklyTheme.Emerald : LinklyTheme.Amber;
-        _sessionBadge.Text = connected ? "CONNECTED" : "NOT CONNECTED";
-        _sessionBadge.Invalidate();
+        _isPhoneConnected = !string.Equals(clientLabel, "Disconnected", StringComparison.OrdinalIgnoreCase);
+        if (!_isPhoneConnected) _phoneBatteryPct = null;
 
-        _connValueLabel.Text = connected ? clientLabel : "Ready for your phone";
-        _connValueLabel.ForeColor = connected ? LinklyTheme.Emerald : LinklyTheme.TextPrimary;
+        _connValueLabel.Text = _isPhoneConnected ? clientLabel : "Ready for your phone";
+        _connValueLabel.ForeColor = _isPhoneConnected ? LinklyTheme.Emerald : LinklyTheme.TextPrimary;
 
         string friendlyTransport = transport.Contains("ADB", StringComparison.OrdinalIgnoreCase) || transport.Contains("USB", StringComparison.OrdinalIgnoreCase)
             ? "Connected via USB Cable"
             : transport.Contains("Remote", StringComparison.OrdinalIgnoreCase) || transport.Contains("WSS", StringComparison.OrdinalIgnoreCase)
                 ? "Connected Worldwide"
-                : connected
-                    ? "Connected on Home Wi-Fi"
+                : _isPhoneConnected
+                    ? "Connected on Wi-Fi"
                     : "Connect over Wi-Fi, USB cable, or Worldwide";
         _transportValueLabel.Text = friendlyTransport;
-
-        _sidebarStatusBadge.DotColor = connected ? LinklyTheme.Emerald : LinklyTheme.Amber;
-        _sidebarStatusBadge.Text = connected ? "Connected" : "Not Connected";
-        _sidebarStatusBadge.Invalidate();
-        _sidebarTransportLabel.Text = connected ? clientLabel : "Ready on home Wi-Fi";
+        _sidebarTransportLabel.Text = _isPhoneConnected ? friendlyTransport : "Ready on Wi-Fi";
+        RefreshBatteryStatusPills();
     }
 
     public void UpdateUsbStatus(string usb)
@@ -1358,7 +1479,7 @@ public sealed class MainDashboardForm : Form
         }
         else
         {
-            _fileStatusLabel.ForeColor = LinklyTheme.AccentBlue;
+            _fileStatusLabel.ForeColor = LinklyTheme.AccentPrimary;
             _fileStatusLabel.Text = $"{status.FileName} — {status.Percent}% ({status.State})";
         }
         RefreshTransferList();
@@ -1565,11 +1686,11 @@ public sealed class MainDashboardForm : Form
 
     private Panel MakeSectionHeading(string title, string subtitle)
     {
-        var panel = new Panel { Location = new Point(0, 0), Size = new Size(740, 58), BackColor = Color.Transparent };
+        var panel = new Panel { Location = new Point(0, 0), Size = new Size(760, 56), BackColor = Color.Transparent };
         var titleLbl = new Label
         {
             Text = title,
-            Font = LinklyTheme.UiFont(18f, FontStyle.Bold),
+            Font = LinklyTheme.UiFont(17f, FontStyle.Bold),
             ForeColor = LinklyTheme.TextPrimary,
             BackColor = Color.Transparent,
             Location = new Point(0, 0),
@@ -1581,7 +1702,7 @@ public sealed class MainDashboardForm : Form
             Font = LinklyTheme.UiFont(9.5f),
             ForeColor = LinklyTheme.TextSecondary,
             BackColor = Color.Transparent,
-            Location = new Point(0, 34),
+            Location = new Point(0, 32),
             AutoSize = true
         };
         _headingTitles.Add(titleLbl);
@@ -1640,21 +1761,20 @@ public sealed class MainDashboardForm : Form
     {
         var card = new GlassCard
         {
-            Location = new Point(0, 70),
-            Size = new Size(740, 200),
-            CornerRadius = 24,
-            AccentGlow = true,
+            Location = new Point(0, 68),
+            Size = new Size(760, 186),
+            CornerRadius = 10,
             Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right
         };
         card.Controls.Add(new LiquidPillBadge
         {
             Text = pill,
-            DotColor = LinklyTheme.AccentBlue,
-            Location = new Point(22, 22),
-            Size = new Size(148, 28)
+            DotColor = LinklyTheme.AccentPrimary,
+            Location = new Point(20, 20),
+            Size = new Size(140, 28)
         });
-        card.Controls.Add(MakePrimaryLabel(title, 13.5f, FontStyle.Bold, new Point(22, 62)));
-        card.Controls.Add(MakeSecondaryLabel(body, 9.5f, new Point(22, 98), new Size(680, 72)));
+        card.Controls.Add(MakePrimaryLabel(title, 13f, FontStyle.Bold, new Point(20, 58)));
+        card.Controls.Add(MakeSecondaryLabel(body, 9.5f, new Point(20, 92), new Size(700, 68)));
         return card;
     }
 
@@ -1665,7 +1785,7 @@ public sealed class MainDashboardForm : Form
             Text = text,
             Location = loc,
             Size = size,
-            CornerRadius = size.Height / 2,
+            CornerRadius = 6,
             IsPrimaryAccent = isPrimary,
             IsDanger = isDanger
         };
@@ -1675,8 +1795,23 @@ public sealed class MainDashboardForm : Form
     {
         if (disposing)
         {
+            _tlsServer.OverwritePromptRequested -= _overwritePromptHandler;
+            _countdownTimer.Stop();
             _countdownTimer.Dispose();
+            _clipboardSyncTimer.Stop();
+            _clipboardSyncTimer.Dispose();
+            var qrImg = _qrBox.Image;
+            _qrBox.Image = null;
+            qrImg?.Dispose();
+            var remoteQrImg = _remoteQrBox.Image;
+            _remoteQrBox.Image = null;
+            remoteQrImg?.Dispose();
             _diagnosticsModal?.Dispose();
+            _diagnosticsModal = null;
+            _ipCombo.Dispose();
+            _diagUriLabel.Dispose();
+            _diagPacketsLabel.Dispose();
+            _logList.Dispose();
         }
         base.Dispose(disposing);
     }

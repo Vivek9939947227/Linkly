@@ -61,6 +61,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.linkly.app.net.LatencySnapshot
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.ui.hud.LatencyHudOverlay
@@ -116,8 +119,20 @@ fun WebcamScreen(
         )
     }
 
-    DisposableEffect(Unit) {
-        onDispose { controller.stop() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, hasCameraPermission, useFrontCamera) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                controller.stop()
+            } else if (event == Lifecycle.Event.ON_START && hasCameraPermission) {
+                controller.resumeIfReady(front = useFrontCamera)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            controller.stop()
+        }
     }
 
     Column(
@@ -223,7 +238,7 @@ fun WebcamScreen(
                                 }
                                 override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) = Unit
                                 override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                                    controller.stop()
+                                    controller.detachSurface()
                                     return true
                                 }
                                 override fun onSurfaceTextureUpdated(st: SurfaceTexture) = Unit
@@ -247,11 +262,13 @@ private class Camera2WebcamController(
     private val onFrameCount: (Int, String) -> Unit
 ) {
     @Volatile var streamingEnabled: Boolean = true
+    @Volatile private var stopped: Boolean = false
     private var bgThread: HandlerThread? = null
     private var bgHandler: Handler? = null
     private var cameraDevice: CameraDevice? = null
     private var session: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
+    private var previewSurface: Surface? = null
     private var activeTexture: SurfaceTexture? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val frameSeq = AtomicInteger(0)
@@ -265,6 +282,8 @@ private class Camera2WebcamController(
 
     @SuppressLint("MissingPermission")
     fun start(surfaceTexture: SurfaceTexture, front: Boolean) {
+        stop()
+        stopped = false
         activeTexture = surfaceTexture
         val thread = HandlerThread("LinklyCamera2").also { it.start() }
         val handler = Handler(thread.looper)
@@ -283,13 +302,15 @@ private class Camera2WebcamController(
         val sizeLabel = "${width}x${height}"
 
         surfaceTexture.setDefaultBufferSize(width, height)
-        val previewSurface = Surface(surfaceTexture)
+        val surface = Surface(surfaceTexture)
+        previewSurface = surface
         val reader = ImageReader.newInstance(width, height, ImageFormat.YUV_420_888, 2)
         imageReader = reader
 
         reader.setOnImageAvailableListener({ r ->
             val img = r.acquireLatestImage() ?: return@setOnImageAvailableListener
             try {
+                if (stopped) return@setOnImageAvailableListener
                 val now = System.currentTimeMillis()
                 if (!streamingEnabled || (now - lastSentMs) < 50L) return@setOnImageAvailableListener
                 lastSentMs = now
@@ -315,7 +336,7 @@ private class Camera2WebcamController(
                         data = jpeg
                     )
                     if (transportManager.sendMediaFrame(MessageType.WEBCAM_FRAME, payload)) {
-                        mainHandler.post { onFrameCount(seq, sizeLabel) }
+                        mainHandler.post { if (!stopped) onFrameCount(seq, sizeLabel) }
                     }
                 }
             } catch (_: Exception) {
@@ -327,16 +348,28 @@ private class Camera2WebcamController(
         runCatching {
             mgr.openCamera(cameraId, object : CameraDevice.StateCallback() {
                 override fun onOpened(cam: CameraDevice) {
+                    if (stopped) {
+                        runCatching { cam.close() }
+                        return
+                    }
                     cameraDevice = cam
+                    val targetSurface = previewSurface ?: run {
+                        runCatching { cam.close() }
+                        return
+                    }
                     val req = cam.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).apply {
-                        addTarget(previewSurface)
+                        addTarget(targetSurface)
                         addTarget(reader.surface)
                     }
                     @Suppress("DEPRECATION")
                     cam.createCaptureSession(
-                        listOf(previewSurface, reader.surface),
+                        listOf(targetSurface, reader.surface),
                         object : CameraCaptureSession.StateCallback() {
                             override fun onConfigured(s: CameraCaptureSession) {
+                                if (stopped) {
+                                    runCatching { s.close() }
+                                    return
+                                }
                                 session = s
                                 runCatching { s.setRepeatingRequest(req.build(), null, handler) }
                             }
@@ -345,19 +378,40 @@ private class Camera2WebcamController(
                         handler
                     )
                 }
-                override fun onDisconnected(cam: CameraDevice) { cam.close() }
-                override fun onError(cam: CameraDevice, error: Int) { cam.close() }
+                override fun onDisconnected(cam: CameraDevice) {
+                    cam.close()
+                    if (cameraDevice === cam) cameraDevice = null
+                }
+                override fun onError(cam: CameraDevice, error: Int) {
+                    cam.close()
+                    if (cameraDevice === cam) cameraDevice = null
+                }
             }, handler)
         }
     }
 
+    fun resumeIfReady(front: Boolean) {
+        if (!stopped) return
+        val st = activeTexture ?: return
+        start(st, front)
+    }
+
+    fun detachSurface() {
+        stop()
+        activeTexture = null
+    }
+
     fun stop() {
+        stopped = true
+        mainHandler.removeCallbacksAndMessages(null)
         runCatching { session?.close() }
         runCatching { cameraDevice?.close() }
         runCatching { imageReader?.close() }
+        runCatching { previewSurface?.release() }
         session = null
         cameraDevice = null
         imageReader = null
+        previewSurface = null
         bgThread?.quitSafely()
         bgThread = null
         bgHandler = null

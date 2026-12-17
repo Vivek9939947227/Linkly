@@ -1,6 +1,7 @@
 package com.linkly.app
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -16,6 +17,7 @@ import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.ui.home.LinklyAppRoot
 import com.linkly.app.ui.theme.LinklyPalette
 import com.linkly.app.ui.theme.LinklyTheme
+import com.linkly.app.ui.theme.resolveIsDarkTheme
 
 class MainActivity : ComponentActivity() {
     private lateinit var transportManager: LinklyTransportManager
@@ -27,6 +29,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         transportManager = LinklyTransportManager.getInstance(applicationContext)
+        handleIncomingShareIntent(intent)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
@@ -43,7 +46,8 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
         )
         setContent {
-            val isDark = LinklyPalette.darkMode
+            val isDark = resolveIsDarkTheme()
+            LinklyPalette.darkMode = isDark
             LaunchedEffect(isDark) {
                 val style = if (isDark) {
                     SystemBarStyle.dark(Color.TRANSPARENT)
@@ -56,6 +60,20 @@ class MainActivity : ComponentActivity() {
                 LinklyAppRoot(transportManager = transportManager)
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_SEND) return
+        val sharedText = incoming.getStringExtra(Intent.EXTRA_TEXT)
+            ?: incoming.getStringExtra(Intent.EXTRA_SUBJECT)
+            ?: return
+        transportManager.handleSharedLinkText(sharedText)
     }
 
     override fun onPause() {

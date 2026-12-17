@@ -50,7 +50,7 @@ public sealed record FileTransferStatus(
     DateTime TimestampUtc = default
 );
 
-public sealed class FileTransferManager
+public sealed class FileTransferManager : IDisposable
 {
     private static readonly HashSet<string> WindowsReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -684,5 +684,20 @@ public sealed class FileTransferManager
             Stream = stream;
             Hasher = hasher;
         }
+    }
+
+    public void Dispose()
+    {
+        CancelIncoming();
+        foreach (var kv in _controls)
+        {
+            if (_controls.TryRemove(kv.Key, out var state))
+            {
+                state.Cancelled = true;
+                state.ResumeSignal.Set();
+                state.ResumeSignal.Dispose();
+            }
+        }
+        _txGate.Dispose();
     }
 }

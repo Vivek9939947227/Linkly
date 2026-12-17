@@ -556,6 +556,11 @@ public sealed class RemoteRelayClient : IDisposable
     {
         _rootCts.Cancel();
         StopLoop();
+        ClearActiveSession();
+        lock (_pendingLock)
+        {
+            _pendingApprovals.Clear();
+        }
         _wsSendLock.Dispose();
         _rootCts.Dispose();
     }

@@ -1,62 +1,95 @@
 using System;
+using System.Collections.Concurrent;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace LinklyAgent.UI;
 
 internal enum LinklyThemeMode
 {
-    CrystalLight,
-    MidnightLiquid
+    System,
+    Light,
+    Dark
+}
+
+internal enum FluentNavIcon
+{
+    Connection,
+    Keyboard,
+    FileShare,
+    Remote,
+    Screen,
+    Camera,
+    Settings
 }
 
 internal static class LinklyTheme
 {
-    public static LinklyThemeMode CurrentMode { get; private set; } = LinklyThemeMode.CrystalLight;
-    public static bool IsDark => CurrentMode == LinklyThemeMode.MidnightLiquid;
+    public static LinklyThemeMode CurrentMode { get; private set; } = LinklyThemeMode.System;
+    public static bool IsDark => CurrentMode switch
+    {
+        LinklyThemeMode.Dark => true,
+        LinklyThemeMode.Light => false,
+        _ => IsOsDarkMode()
+    };
 
     public static void SetTheme(LinklyThemeMode mode) => CurrentMode = mode;
 
-    public static Color BgTop => IsDark ? Color.FromArgb(10, 22, 56) : Color.FromArgb(224, 242, 254);
-    public static Color BgMid => IsDark ? Color.FromArgb(13, 24, 52) : Color.FromArgb(245, 243, 255);
-    public static Color BgBottom => IsDark ? Color.FromArgb(5, 8, 20) : Color.FromArgb(255, 255, 255);
+    private static bool IsOsDarkMode()
+    {
+        try
+        {
+            using var key = Registry.CurrentUser.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+            object? val = key?.GetValue("AppsUseLightTheme");
+            if (val is int i) return i == 0;
+        }
+        catch
+        {
+        }
+        return false;
+    }
+
+    public static Color BgTop => IsDark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
+    public static Color BgMid => BgTop;
+    public static Color BgBottom => BgTop;
 
     public static Color ObsidianBg => BgTop;
-    public static Color AuroraNavy => BgBottom;
-    public static Color SidebarBg => IsDark ? Color.FromArgb(10, 18, 40) : Color.FromArgb(236, 245, 255);
-    public static Color SidebarBorder => IsDark ? Color.FromArgb(56, 255, 255, 255) : Color.FromArgb(180, 255, 255, 255);
-    public static Color GlassFill => IsDark ? Color.FromArgb(215, 22, 34, 62) : Color.FromArgb(232, 255, 255, 255);
-    public static Color GlassFillBottom => IsDark ? Color.FromArgb(220, 13, 21, 42) : Color.FromArgb(208, 248, 252, 255);
-    public static Color GlassFillElevated => IsDark ? Color.FromArgb(28, 42, 74) : Color.FromArgb(236, 244, 253);
-    public static Color GlassInputBg => IsDark ? Color.FromArgb(12, 20, 42) : Color.FromArgb(255, 255, 255);
-    public static Color GlassBorder => IsDark ? Color.FromArgb(64, 148, 192, 255) : Color.FromArgb(215, 255, 255, 255);
-    public static Color GlassBorderHover => IsDark ? Color.FromArgb(96, 150, 220) : Color.FromArgb(0, 122, 255);
-    public static Color GlassHighlight => IsDark ? Color.FromArgb(96, 255, 255, 255) : Color.FromArgb(245, 255, 255, 255);
-    public static Color SpecularRimTop => IsDark ? Color.FromArgb(92, 255, 255, 255) : Color.FromArgb(250, 255, 255, 255);
-    public static Color PillFillColor => IsDark ? Color.FromArgb(205, 18, 30, 56) : Color.FromArgb(235, 255, 255, 255);
-    public static Color PillBorderColor => IsDark ? Color.FromArgb(72, 255, 255, 255) : Color.FromArgb(190, 214, 238);
-    public static Color NavSelectedStart => IsDark ? Color.FromArgb(88, 0, 122, 255) : Color.FromArgb(0, 122, 255);
-    public static Color NavSelectedEnd => IsDark ? Color.FromArgb(64, 56, 189, 248) : Color.FromArgb(29, 142, 255);
+    public static Color AuroraNavy => BgTop;
+    public static Color SidebarBg => IsDark ? Color.FromArgb(32, 32, 32) : Color.FromArgb(243, 243, 243);
+    public static Color SidebarBorder => IsDark ? Color.FromArgb(52, 52, 52) : Color.FromArgb(229, 229, 229);
+    public static Color GlassFill => IsDark ? Color.FromArgb(43, 43, 43) : Color.FromArgb(255, 255, 255);
+    public static Color GlassFillBottom => GlassFill;
+    public static Color GlassFillElevated => IsDark ? Color.FromArgb(54, 54, 54) : Color.FromArgb(249, 249, 249);
+    public static Color GlassInputBg => IsDark ? Color.FromArgb(35, 35, 35) : Color.FromArgb(255, 255, 255);
+    public static Color GlassBorder => IsDark ? Color.FromArgb(56, 56, 56) : Color.FromArgb(229, 229, 229);
+    public static Color GlassBorderHover => IsDark ? Color.FromArgb(96, 205, 255) : Color.FromArgb(0, 103, 192);
+    public static Color GlassHighlight => IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(255, 255, 255);
+    public static Color SpecularRimTop => IsDark ? Color.FromArgb(56, 56, 56) : Color.FromArgb(229, 229, 229);
+    public static Color PillFillColor => IsDark ? Color.FromArgb(43, 43, 43) : Color.FromArgb(255, 255, 255);
+    public static Color PillBorderColor => IsDark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(229, 229, 229);
+    public static Color NavSelectedBg => IsDark ? Color.FromArgb(48, 48, 48) : Color.FromArgb(234, 234, 234);
+    public static Color NavHoverBg => IsDark ? Color.FromArgb(42, 42, 42) : Color.FromArgb(238, 238, 238);
 
-    public static readonly Color AccentBlue = Color.FromArgb(0, 122, 255);
-    public static readonly Color AccentBlueHover = Color.FromArgb(16, 136, 255);
-    public static readonly Color AccentCyan = Color.FromArgb(56, 189, 248);
-    public static readonly Color AccentViolet = Color.FromArgb(124, 58, 237);
-    public static readonly Color Emerald = Color.FromArgb(16, 185, 129);
-    public static readonly Color Amber = Color.FromArgb(245, 158, 11);
-    public static readonly Color Rose = Color.FromArgb(244, 63, 94);
-    public static Color DangerBg => IsDark ? Color.FromArgb(127, 29, 29) : Color.FromArgb(254, 226, 226);
-    public static Color DangerHover => IsDark ? Color.FromArgb(153, 36, 36) : Color.FromArgb(254, 202, 202);
-    public static Color DangerText => IsDark ? Color.FromArgb(254, 226, 226) : Color.FromArgb(185, 28, 28);
-    public static Color DangerBorder => IsDark ? Color.FromArgb(148, 244, 63, 94) : Color.FromArgb(252, 165, 165);
+    public static readonly Color AccentBlue = Color.FromArgb(0, 103, 192);
+    public static Color AccentPrimary => IsDark ? Color.FromArgb(96, 205, 255) : Color.FromArgb(0, 103, 192);
+    public static Color AccentPrimaryHover => IsDark ? Color.FromArgb(76, 194, 255) : Color.FromArgb(0, 95, 184);
+    public static readonly Color AccentCyan = Color.FromArgb(0, 120, 212);
+    public static Color Emerald => IsDark ? Color.FromArgb(108, 203, 95) : Color.FromArgb(15, 123, 15);
+    public static Color Amber => IsDark ? Color.FromArgb(252, 225, 0) : Color.FromArgb(157, 93, 0);
+    public static Color Rose => IsDark ? Color.FromArgb(255, 153, 164) : Color.FromArgb(196, 43, 28);
+    public static Color DangerBg => IsDark ? Color.FromArgb(68, 39, 41) : Color.FromArgb(253, 231, 233);
+    public static Color DangerHover => IsDark ? Color.FromArgb(88, 48, 51) : Color.FromArgb(250, 214, 217);
+    public static Color DangerText => IsDark ? Color.FromArgb(255, 153, 164) : Color.FromArgb(196, 43, 28);
+    public static Color DangerBorder => IsDark ? Color.FromArgb(110, 62, 66) : Color.FromArgb(241, 186, 190);
 
-    public static Color TextPrimary => IsDark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(15, 23, 42);
-    public static Color TextSecondary => IsDark ? Color.FromArgb(180, 198, 226) : Color.FromArgb(71, 85, 105);
-    public static Color TextMuted => IsDark ? Color.FromArgb(126, 146, 178) : Color.FromArgb(100, 116, 139);
+    public static Color TextPrimary => IsDark ? Color.FromArgb(255, 255, 255) : Color.FromArgb(26, 26, 26);
+    public static Color TextSecondary => IsDark ? Color.FromArgb(179, 179, 179) : Color.FromArgb(93, 93, 93);
+    public static Color TextMuted => IsDark ? Color.FromArgb(138, 138, 138) : Color.FromArgb(110, 110, 110);
 
     private static readonly string PreferredUiFont = ResolveUiFontFamily();
 
@@ -65,7 +98,7 @@ internal static class LinklyTheme
         try
         {
             using var installed = new InstalledFontCollection();
-            foreach (string candidate in new[] { "Segoe UI Variable Display", "Segoe UI Variable Text", "Segoe UI" })
+            foreach (string candidate in new[] { "Segoe UI Variable Text", "Segoe UI Variable Display", "Segoe UI" })
             {
                 if (installed.Families.Any(f => string.Equals(f.Name, candidate, StringComparison.OrdinalIgnoreCase)))
                 {
@@ -79,11 +112,13 @@ internal static class LinklyTheme
         return "Segoe UI";
     }
 
+    private static readonly ConcurrentDictionary<(string Family, float Size, FontStyle Style), Font> FontCache = new();
+
     public static Font UiFont(float size, FontStyle style = FontStyle.Regular) =>
-        new(PreferredUiFont, size, style);
+        FontCache.GetOrAdd((PreferredUiFont, size, style), static k => new Font(k.Family, k.Size, k.Style));
 
     public static Font MonoFont(float size, FontStyle style = FontStyle.Regular) =>
-        new("Consolas", size, style);
+        FontCache.GetOrAdd(("Consolas", size, style), static k => new Font(k.Family, k.Size, k.Style));
 
     public static GraphicsPath CreateRoundedRect(Rectangle bounds, int radius)
     {
@@ -101,36 +136,65 @@ internal static class LinklyTheme
     public static void PaintAuroraBackdrop(Graphics g, Rectangle bounds)
     {
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
-        g.SmoothingMode = SmoothingMode.AntiAlias;
-        using var baseGrad = new LinearGradientBrush(bounds, BgTop, BgBottom, LinearGradientMode.ForwardDiagonal);
-        g.FillRectangle(baseGrad, bounds);
-
-        if (IsDark)
-        {
-            // Midnight Liquid: deep midnight canvas with radiant cobalt, ice-cyan & indigo aurora orbs
-            PaintGlowOrb(g, new Rectangle(-120, -100, 480, 460), Color.FromArgb(88, 29, 78, 216));
-            PaintGlowOrb(g, new Rectangle(bounds.Width - 280, bounds.Height - 260, 440, 440), Color.FromArgb(68, 2, 132, 199));
-            PaintGlowOrb(g, new Rectangle(bounds.Width / 2 - 200, -70, 400, 320), Color.FromArgb(52, 79, 70, 229));
-        }
-        else
-        {
-            // Crystal Light: luminous multi-pastel mesh (#E0F2FE / #F5F3FF / #DBEAFE / #FFFFFF)
-            PaintGlowOrb(g, new Rectangle(-100, -90, 480, 460), Color.FromArgb(145, 186, 230, 253));
-            PaintGlowOrb(g, new Rectangle(bounds.Width - 320, -60, 460, 420), Color.FromArgb(135, 221, 214, 254));
-            PaintGlowOrb(g, new Rectangle(bounds.Width / 3, bounds.Height - 260, 460, 380), Color.FromArgb(125, 219, 234, 254));
-        }
+        using var bg = new SolidBrush(BgTop);
+        g.FillRectangle(bg, bounds);
     }
 
-    private static void PaintGlowOrb(Graphics g, Rectangle rect, Color centerColor)
+    public static void DrawFluentIcon(Graphics g, FluentNavIcon icon, RectangleF rect, Color color)
     {
-        using var path = new GraphicsPath();
-        path.AddEllipse(rect);
-        using var brush = new PathGradientBrush(path)
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var pen = new Pen(color, 1.5f)
         {
-            CenterColor = centerColor,
-            SurroundColors = new[] { Color.Transparent }
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+            LineJoin = LineJoin.Round
         };
-        g.FillEllipse(brush, rect);
+        float x = rect.X;
+        float y = rect.Y;
+        float w = rect.Width;
+        float h = rect.Height;
+
+        switch (icon)
+        {
+            case FluentNavIcon.Connection:
+                g.DrawRectangle(pen, x + w * 0.12f, y + h * 0.22f, w * 0.44f, h * 0.56f);
+                g.DrawRectangle(pen, x + w * 0.44f, y + h * 0.22f, w * 0.44f, h * 0.56f);
+                break;
+            case FluentNavIcon.Keyboard:
+                g.DrawRectangle(pen, x + 1f, y + h * 0.22f, w - 2f, h * 0.56f);
+                g.DrawLine(pen, x + w * 0.22f, y + h * 0.42f, x + w * 0.78f, y + h * 0.42f);
+                g.DrawLine(pen, x + w * 0.28f, y + h * 0.62f, x + w * 0.72f, y + h * 0.62f);
+                break;
+            case FluentNavIcon.FileShare:
+                g.DrawRectangle(pen, x + w * 0.18f, y + h * 0.14f, w * 0.64f, h * 0.72f);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.66f, x + w * 0.50f, y + h * 0.34f);
+                g.DrawLine(pen, x + w * 0.35f, y + h * 0.48f, x + w * 0.50f, y + h * 0.34f);
+                g.DrawLine(pen, x + w * 0.65f, y + h * 0.48f, x + w * 0.50f, y + h * 0.34f);
+                break;
+            case FluentNavIcon.Remote:
+                g.DrawRectangle(pen, x + 1f, y + h * 0.16f, w - 2f, h * 0.56f);
+                g.DrawLine(pen, x + w * 0.34f, y + h * 0.84f, x + w * 0.66f, y + h * 0.84f);
+                g.DrawLine(pen, x + w * 0.50f, y + h * 0.72f, x + w * 0.50f, y + h * 0.84f);
+                break;
+            case FluentNavIcon.Screen:
+                g.DrawRectangle(pen, x + 1f, y + h * 0.20f, w * 0.58f, h * 0.60f);
+                g.DrawRectangle(pen, x + w * 0.48f, y + h * 0.34f, w * 0.46f, h * 0.46f);
+                break;
+            case FluentNavIcon.Camera:
+                g.DrawRectangle(pen, x + 1f, y + h * 0.26f, w * 0.66f, h * 0.52f);
+                g.DrawPolygon(pen, new[]
+                {
+                    new PointF(x + w * 0.67f, y + h * 0.44f),
+                    new PointF(x + w - 1f, y + h * 0.30f),
+                    new PointF(x + w - 1f, y + h * 0.72f),
+                    new PointF(x + w * 0.67f, y + h * 0.58f)
+                });
+                break;
+            case FluentNavIcon.Settings:
+                g.DrawEllipse(pen, x + w * 0.28f, y + h * 0.28f, w * 0.44f, h * 0.44f);
+                g.DrawEllipse(pen, x + w * 0.10f, y + h * 0.10f, w * 0.80f, h * 0.80f);
+                break;
+        }
     }
 }
 
@@ -173,7 +237,6 @@ internal static class WindowGlassHelper
         }
         catch
         {
-            // Clean GDI+ Crystal Light / Midnight Liquid fallback on Windows 10
         }
     }
 
@@ -183,7 +246,7 @@ internal static class WindowGlassHelper
 
 internal sealed class GlassCard : Panel
 {
-    public int CornerRadius { get; set; } = 22;
+    public int CornerRadius { get; set; } = 10;
     public Color? CustomFillTop { get; set; }
     public Color? CustomFillBottom { get; set; }
     public Color? CustomBorderColor { get; set; }
@@ -204,43 +267,22 @@ internal sealed class GlassCard : Panel
     protected override void OnPaint(PaintEventArgs e)
     {
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-        var rect = new Rectangle(0, 0, Math.Max(4, Width - 1), Math.Max(4, Height - 1));
+        var shadowRect = new Rectangle(0, 1, Math.Max(4, Width - 1), Math.Max(4, Height - 2));
+        using var shadowPath = LinklyTheme.CreateRoundedRect(shadowRect, CornerRadius);
+        using var shadowBrush = new SolidBrush(LinklyTheme.IsDark ? Color.FromArgb(40, 0, 0, 0) : Color.FromArgb(14, 0, 0, 0));
+        e.Graphics.FillPath(shadowBrush, shadowPath);
+
+        var rect = new Rectangle(0, 0, Math.Max(4, Width - 1), Math.Max(4, Height - 2));
         using var path = LinklyTheme.CreateRoundedRect(rect, CornerRadius);
 
-        Color fillTop = CustomFillTop ?? LinklyTheme.GlassFill;
-        Color fillBot = CustomFillBottom ?? LinklyTheme.GlassFillBottom;
+        Color fill = CustomFillTop ?? LinklyTheme.GlassFill;
         Color borderCol = CustomBorderColor ?? LinklyTheme.GlassBorder;
 
-        // Layer 1: Translucent vertical liquid glass fill
-        using var fill = new LinearGradientBrush(rect, fillTop, fillBot, LinearGradientMode.Vertical);
-        e.Graphics.FillPath(fill, path);
+        using var fillBrush = new SolidBrush(fill);
+        e.Graphics.FillPath(fillBrush, path);
 
-        // Optional subtle specular corner sheen
-        if (AccentGlow)
-        {
-            var sheenRect = new Rectangle(0, 0, Math.Max(12, Width), Math.Max(12, Height / 2));
-            using var sheen = new LinearGradientBrush(
-                sheenRect,
-                LinklyTheme.IsDark ? Color.FromArgb(30, 56, 189, 248) : Color.FromArgb(65, 255, 255, 255),
-                Color.Transparent,
-                LinearGradientMode.ForwardDiagonal);
-            e.Graphics.SetClip(path);
-            e.Graphics.FillRectangle(sheen, sheenRect);
-            e.Graphics.ResetClip();
-        }
-
-        // Layer 2: Specular perimeter rim (1.5px crisp edge)
-        using var borderPen = new Pen(borderCol, 1.5f);
+        using var borderPen = new Pen(borderCol, 1f);
         e.Graphics.DrawPath(borderPen, path);
-
-        // Layer 3: Top & left light-refraction highlight
-        int inset = Math.Min(CornerRadius, Math.Max(4, Width / 3));
-        using var topHi = new Pen(LinklyTheme.SpecularRimTop, 1.2f);
-        e.Graphics.DrawLine(topHi, inset, 1, Math.Max(inset, Width - inset), 1);
-
-        int vInset = Math.Min(CornerRadius, Math.Max(4, Height / 3));
-        using var leftHi = new Pen(LinklyTheme.IsDark ? Color.FromArgb(36, 255, 255, 255) : Color.FromArgb(160, 255, 255, 255), 1f);
-        e.Graphics.DrawLine(leftHi, 1, vInset, 1, Math.Max(vInset, Height - vInset));
     }
 }
 
@@ -250,7 +292,7 @@ internal sealed class LiquidPillBadge : Control
 
     public LiquidPillBadge()
     {
-        Size = new Size(190, 30);
+        Size = new Size(190, 28);
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.UserPaint |
@@ -268,7 +310,7 @@ internal sealed class LiquidPillBadge : Control
         e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         var rect = new Rectangle(0, 0, Math.Max(4, Width - 1), Math.Max(4, Height - 1));
-        using var path = LinklyTheme.CreateRoundedRect(rect, Height / 2);
+        using var path = LinklyTheme.CreateRoundedRect(rect, 6);
         using var bg = new SolidBrush(LinklyTheme.PillFillColor);
         e.Graphics.FillPath(bg, path);
 
@@ -276,13 +318,13 @@ internal sealed class LiquidPillBadge : Control
         e.Graphics.DrawPath(border, path);
 
         using var dot = new SolidBrush(DotColor);
-        e.Graphics.FillEllipse(dot, 12, (Height - 8) / 2, 8, 8);
+        e.Graphics.FillEllipse(dot, 10, (Height - 8) / 2, 8, 8);
 
         TextRenderer.DrawText(
             e.Graphics,
             Text,
             Font,
-            new Rectangle(26, 0, Math.Max(10, Width - 34), Height),
+            new Rectangle(24, 0, Math.Max(10, Width - 30), Height),
             LinklyTheme.TextPrimary,
             TextFormatFlags.VerticalCenter | TextFormatFlags.Left | TextFormatFlags.EndEllipsis);
     }
@@ -305,7 +347,7 @@ internal sealed class LiquidProgressBar : Control
 
     public LiquidProgressBar()
     {
-        Size = new Size(400, 10);
+        Size = new Size(400, 6);
         SetStyle(
             ControlStyles.AllPaintingInWmPaint |
             ControlStyles.UserPaint |
@@ -321,23 +363,16 @@ internal sealed class LiquidProgressBar : Control
         e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
         var trackRect = new Rectangle(0, 0, Math.Max(4, Width - 1), Math.Max(4, Height - 1));
         using var trackPath = LinklyTheme.CreateRoundedRect(trackRect, Height / 2);
-        Color trackFill = LinklyTheme.IsDark ? Color.FromArgb(180, 15, 23, 42) : Color.FromArgb(226, 232, 240);
-        Color trackStroke = LinklyTheme.IsDark ? Color.FromArgb(50, 148, 163, 184) : Color.FromArgb(203, 213, 225);
+        Color trackFill = LinklyTheme.IsDark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(229, 229, 229);
         using var trackBrush = new SolidBrush(trackFill);
         e.Graphics.FillPath(trackBrush, trackPath);
-        using var trackBorder = new Pen(trackStroke, 1f);
-        e.Graphics.DrawPath(trackBorder, trackPath);
 
         if (_value > 0)
         {
             int fillW = Math.Max(Height, (int)((Width - 1) * (_value / 100.0)));
             var fillRect = new Rectangle(0, 0, Math.Min(Width - 1, fillW), Math.Max(4, Height - 1));
             using var fillPath = LinklyTheme.CreateRoundedRect(fillRect, Height / 2);
-            using var fillBrush = new LinearGradientBrush(
-                fillRect,
-                LinklyTheme.AccentBlue,
-                LinklyTheme.AccentCyan,
-                LinearGradientMode.Horizontal);
+            using var fillBrush = new SolidBrush(LinklyTheme.AccentPrimary);
             e.Graphics.FillPath(fillBrush, fillPath);
         }
     }
@@ -350,8 +385,7 @@ internal sealed class GlassNavItem : Control
     private float _hoverProgress;
     private readonly System.Windows.Forms.Timer _animTimer;
 
-    public string BadgeText { get; set; } = "";
-    public string GlyphText { get; set; } = "●";
+    public FluentNavIcon NavIcon { get; set; }
     public Color AccentDotColor { get; set; } = Color.Empty;
 
     public bool Selected
@@ -365,11 +399,11 @@ internal sealed class GlassNavItem : Control
         }
     }
 
-    public GlassNavItem(string text, string glyphText = "●")
+    public GlassNavItem(string text, FluentNavIcon navIcon = FluentNavIcon.Connection)
     {
         Text = text;
-        GlyphText = glyphText;
-        Size = new Size(216, 42);
+        NavIcon = navIcon;
+        Size = new Size(186, 38);
         Cursor = Cursors.Hand;
         Font = LinklyTheme.UiFont(9.5f, FontStyle.Regular);
         SetStyle(
@@ -419,53 +453,40 @@ internal sealed class GlassNavItem : Control
         e.Graphics.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
         var rect = new Rectangle(1, 1, Math.Max(4, Width - 3), Math.Max(4, Height - 3));
-        using var path = LinklyTheme.CreateRoundedRect(rect, 14);
+        using var path = LinklyTheme.CreateRoundedRect(rect, 6);
 
         if (_selected)
         {
-            using var selBg = new LinearGradientBrush(
-                rect,
-                LinklyTheme.NavSelectedStart,
-                LinklyTheme.NavSelectedEnd,
-                LinearGradientMode.Horizontal);
+            using var selBg = new SolidBrush(LinklyTheme.NavSelectedBg);
             e.Graphics.FillPath(selBg, path);
 
-            using var selBorder = new Pen(LinklyTheme.IsDark ? Color.FromArgb(148, 96, 165, 250) : Color.FromArgb(0, 122, 255), 1f);
-            e.Graphics.DrawPath(selBorder, path);
+            // Authentic Windows 11 NavigationView 3px left vertical accent pill
+            var pillRect = new Rectangle(2, Math.Max(6, (Height - 18) / 2), 3, 18);
+            using var pillPath = LinklyTheme.CreateRoundedRect(pillRect, 2);
+            using var pillBrush = new SolidBrush(LinklyTheme.AccentPrimary);
+            e.Graphics.FillPath(pillBrush, pillPath);
         }
         else if (_hoverProgress > 0.01f)
         {
-            int alpha = (int)((LinklyTheme.IsDark ? 30 : 170) * _hoverProgress);
-            using var hovBg = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255));
+            int alpha = (int)(255 * _hoverProgress);
+            using var hovBg = new SolidBrush(Color.FromArgb(alpha, LinklyTheme.NavHoverBg));
             e.Graphics.FillPath(hovBg, path);
         }
 
-        // Translucent 24x24 icon orb
-        var orbRect = new Rectangle(12, (Height - 24) / 2, 24, 24);
-        Color orbFill = _selected
-            ? Color.FromArgb(64, 255, 255, 255)
-            : LinklyTheme.IsDark ? Color.FromArgb(24, 255, 255, 255) : Color.FromArgb(215, 232, 252);
-        using var orbBg = new SolidBrush(orbFill);
-        e.Graphics.FillEllipse(orbBg, orbRect);
-        TextRenderer.DrawText(
-            e.Graphics,
-            GlyphText,
-            LinklyTheme.UiFont(9f, FontStyle.Bold),
-            orbRect,
-            _selected ? Color.White : (LinklyTheme.IsDark ? LinklyTheme.AccentCyan : LinklyTheme.AccentBlue),
-            TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+        Color iconColor = _selected ? LinklyTheme.AccentPrimary : LinklyTheme.TextSecondary;
+        LinklyTheme.DrawFluentIcon(e.Graphics, NavIcon, new RectangleF(14f, (Height - 15f) / 2f, 15f, 15f), iconColor);
 
-        int textLeft = 44;
+        int textLeft = 38;
         if (AccentDotColor != Color.Empty)
         {
             using var dotBrush = new SolidBrush(AccentDotColor);
-            e.Graphics.FillEllipse(dotBrush, Width - 16, (Height - 7) / 2, 7, 7);
+            e.Graphics.FillEllipse(dotBrush, Width - 14, (Height - 6) / 2, 6, 6);
         }
 
         Color fg = _selected
-            ? Color.White
+            ? LinklyTheme.TextPrimary
             : (_hovered ? LinklyTheme.TextPrimary : LinklyTheme.TextSecondary);
-        var textBounds = new Rectangle(textLeft, 0, Math.Max(20, Width - textLeft - 14), Height);
+        var textBounds = new Rectangle(textLeft, 0, Math.Max(20, Width - textLeft - 12), Height);
         TextRenderer.DrawText(
             e.Graphics,
             Text,
@@ -477,7 +498,11 @@ internal sealed class GlassNavItem : Control
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _animTimer.Dispose();
+        if (disposing)
+        {
+            _animTimer.Stop();
+            _animTimer.Dispose();
+        }
         base.Dispose(disposing);
     }
 }
@@ -487,7 +512,7 @@ internal sealed class GlassActionButton : Button
     private bool _hovered;
     private bool _pressed;
 
-    public int CornerRadius { get; set; } = 16;
+    public int CornerRadius { get; set; } = 6;
     public bool IsPrimaryAccent { get; set; }
     public bool IsDanger { get; set; }
     public Color? NormalColor { get; set; }
@@ -548,47 +573,39 @@ internal sealed class GlassActionButton : Button
         using var path = LinklyTheme.CreateRoundedRect(rect, CornerRadius);
 
         Color baseNorm = NormalColor ?? (IsPrimaryAccent
-            ? LinklyTheme.AccentBlue
+            ? LinklyTheme.AccentPrimary
             : IsDanger
                 ? LinklyTheme.DangerBg
                 : LinklyTheme.GlassFillElevated);
         Color baseHov = HoverColor ?? (IsPrimaryAccent
-            ? LinklyTheme.AccentBlueHover
+            ? LinklyTheme.AccentPrimaryHover
             : IsDanger
                 ? LinklyTheme.DangerHover
-                : (LinklyTheme.IsDark ? Color.FromArgb(46, 66, 104) : Color.FromArgb(255, 255, 255)));
+                : (LinklyTheme.IsDark ? Color.FromArgb(62, 62, 62) : Color.FromArgb(242, 242, 242)));
         Color baseBorder = BorderTint ?? (IsPrimaryAccent
-            ? LinklyTheme.AccentCyan
+            ? LinklyTheme.AccentPrimary
             : IsDanger
                 ? LinklyTheme.DangerBorder
                 : LinklyTheme.GlassBorder);
 
         Color fill = !Enabled
-            ? (LinklyTheme.IsDark ? Color.FromArgb(24, 32, 50) : Color.FromArgb(226, 232, 240))
+            ? (LinklyTheme.IsDark ? Color.FromArgb(40, 40, 40) : Color.FromArgb(240, 240, 240))
             : _pressed
-                ? ControlPaint.Dark(baseNorm, 0.12f)
+                ? ControlPaint.Dark(baseNorm, 0.08f)
                 : _hovered
                     ? baseHov
                     : baseNorm;
 
-        using var bgBrush = new LinearGradientBrush(
-            rect,
-            ControlPaint.Light(fill, 0.06f),
-            fill,
-            LinearGradientMode.Vertical);
+        using var bgBrush = new SolidBrush(fill);
         pevent.Graphics.FillPath(bgBrush, path);
 
-        using var borderPen = new Pen(Enabled ? baseBorder : (LinklyTheme.IsDark ? Color.FromArgb(44, 56, 80) : Color.FromArgb(203, 213, 225)), 1f);
+        using var borderPen = new Pen(Enabled ? baseBorder : LinklyTheme.GlassBorder, 1f);
         pevent.Graphics.DrawPath(borderPen, path);
-
-        int inset = Math.Min(CornerRadius, Math.Max(4, Width / 3));
-        using var hiPen = new Pen(Color.FromArgb(Enabled ? 96 : 22, 255, 255, 255), 1f);
-        pevent.Graphics.DrawLine(hiPen, inset, 1, Math.Max(inset, Width - inset), 1);
 
         Color fg = !Enabled
             ? LinklyTheme.TextMuted
             : IsPrimaryAccent
-                ? Color.White
+                ? (LinklyTheme.IsDark ? Color.FromArgb(16, 20, 24) : Color.White)
                 : IsDanger
                     ? LinklyTheme.DangerText
                     : LinklyTheme.TextPrimary;

@@ -3,6 +3,7 @@ package com.linkly.app.ui.common
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.ActivityInfo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,11 +24,13 @@ import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
@@ -36,10 +39,42 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.linkly.app.ui.home.LinklyRoute
 import com.linkly.app.ui.theme.LinklyPalette
 
+enum class ScreenOrientationMode(val shortLabel: String) {
+    AUTO("Auto"),
+    PORTRAIT("Port"),
+    LANDSCAPE("Land");
+
+    fun next(): ScreenOrientationMode = when (this) {
+        AUTO -> PORTRAIT
+        PORTRAIT -> LANDSCAPE
+        LANDSCAPE -> AUTO
+    }
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+/**
+ * Unlocks full sensor rotation by default across Keyboard, Mouse Pad, and Pen Tab,
+ * with instant 1-tap Portrait/Landscape lock switching and clean exit restoration.
+ */
+@Composable
+fun OrientationLockEffect(mode: ScreenOrientationMode) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    DisposableEffect(activity, mode) {
+        activity?.requestedOrientation = when (mode) {
+            ScreenOrientationMode.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            ScreenOrientationMode.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            ScreenOrientationMode.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        onDispose {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
 }
 
 /**

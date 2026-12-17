@@ -170,4 +170,53 @@ public sealed class WireCodecTests
         Assert.True(WireCodec.IsRemoteCodeExpired(1000, 1000));
         Assert.False(WireCodec.IsRemoteCodeExpired(2000, 1000));
     }
+
+    [Fact]
+    public void ClipboardImagePacketRoundTripsAndRejectsShortPayload()
+    {
+        Assert.Equal((byte)16, (byte)MessageType.ClipboardImage);
+        Assert.Equal(44_000, WireCodec.ClipboardImageChunkSize);
+
+        byte[] sample = new byte[] { 10, 20, 30, 40, 50 };
+        byte[] wire = WireCodec.EncodeClipboardImage(77u, 1, 3, 1, true, sample, 1, 3);
+        Assert.Equal(13, wire.Length);
+
+        Assert.True(WireCodec.TryDecodeClipboardImage(wire, out var chunk));
+        Assert.Equal(77u, chunk.ImageId);
+        Assert.Equal((ushort)1, chunk.ChunkIndex);
+        Assert.Equal((ushort)3, chunk.TotalChunks);
+        Assert.Equal((byte)1, chunk.Format);
+        Assert.True(chunk.AutoPaste);
+        Assert.Equal(new byte[] { 20, 30, 40 }, chunk.Data);
+
+        Assert.False(WireCodec.TryDecodeClipboardImage(new byte[] { 1, 2, 3, 4 }, out _));
+    }
+
+    [Fact]
+    public void Phase7BEcosystemPacketsRoundTripAndValidateUrls()
+    {
+        byte[] ping = WireCodec.EncodePingBattery(42000u, 87, true);
+        Assert.Equal(6, ping.Length);
+        Assert.True(WireCodec.TryDecodePingBattery(ping, out byte pct, out bool charging));
+        Assert.Equal((byte)87, pct);
+        Assert.True(charging);
+
+        Assert.True(WireCodec.IsValidHttpUrl("https://github.com/linkly"));
+        Assert.False(WireCodec.IsValidHttpUrl("file:///C:/Windows/System32/cmd.exe"));
+        Assert.False(WireCodec.IsValidHttpUrl("javascript:alert(1)"));
+
+        byte[] openUrl = WireCodec.EncodeOpenUrl("https://example.com/docs");
+        Assert.True(WireCodec.TryDecodeOpenUrl(openUrl, out string decodedUrl));
+        Assert.Equal("https://example.com/docs", decodedUrl);
+        Assert.False(WireCodec.TryDecodeOpenUrl(WireCodec.EncodeOpenUrl("file:///etc/passwd"), out _));
+
+        byte[] action = WireCodec.EncodeSystemAction(SystemActionOp.LockPc);
+        Assert.Single(action);
+        Assert.True(WireCodec.TryDecodeSystemAction(action, out var decodedOp));
+        Assert.Equal(SystemActionOp.LockPc, decodedOp);
+
+        byte[] clip = WireCodec.EncodeClipboardText("PC clipboard 🚀");
+        Assert.True(WireCodec.TryDecodeClipboardText(clip, out string decodedClip));
+        Assert.Equal("PC clipboard 🚀", decodedClip);
+    }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -65,6 +66,7 @@ public sealed class TlsPairingServer : IDisposable
     public event Action<MediaFrameHeader, byte[]>? WebcamFrameReceived;
     public event Action<FileTransferStatus>? FileTransferUpdated;
     public event Action<FileOverwritePrompt>? OverwritePromptRequested;
+    public event Action<byte, bool>? PhoneBatteryUpdated;
 
     public TlsPairingServer(InputDispatcher input)
     {
@@ -141,6 +143,22 @@ public sealed class TlsPairingServer : IDisposable
         {
             _pendingTextAcks.TryRemove(sentSeq, out _);
         }
+    }
+
+    public async Task<bool> SendClipboardTextToPhoneAsync(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        var sendAsync = GetPreferredSendAsync();
+        if (sendAsync is null) return false;
+
+        byte[] payload = WireCodec.EncodeClipboardText(text);
+        uint sentSeq = await sendAsync(MessageType.ClipboardText, (uint)Environment.TickCount, payload).ConfigureAwait(false);
+        if (sentSeq != 0)
+        {
+            PacketLogged?.Invoke("CLIPBOARD", $"Pushed PC clipboard text ({text.Length} chars) to phone");
+            return true;
+        }
+        return false;
     }
 
     public void PauseTransfer(uint transferId)
@@ -360,6 +378,10 @@ public sealed class TlsPairingServer : IDisposable
     {
         if (header.Type == MessageType.Ping)
         {
+            if (WireCodec.TryDecodePingBattery(plaintext, out byte batteryPct, out bool isCharging))
+            {
+                PhoneBatteryUpdated?.Invoke(batteryPct, isCharging);
+            }
             _ = await sendAsync(MessageType.Pong, header.TimestampUs, Array.Empty<byte>()).ConfigureAwait(false);
         }
         else if (header.Type == MessageType.Text)
@@ -400,6 +422,38 @@ public sealed class TlsPairingServer : IDisposable
         else if (header.Type == MessageType.FileControl)
         {
             _fileManager.HandleIncomingFileControl(plaintext);
+        }
+        else if (header.Type == MessageType.ClipboardImage)
+        {
+            bool pasted = _input.HandleClipboardImagePayload(plaintext);
+            PacketLogged?.Invoke("CLIPBOARD", pasted ? $"Clipboard image pasted ({plaintext.Length}B)" : $"Clipboard image chunk ({plaintext.Length}B)");
+        }
+        else if (header.Type == MessageType.OpenUrl)
+        {
+            if (WireCodec.TryDecodeOpenUrl(plaintext, out string openUrl))
+            {
+                try
+                {
+                    Process.Start(new ProcessStartInfo(openUrl) { UseShellExecute = true });
+                    PacketLogged?.Invoke("LINK", $"Opened link on PC: {openUrl}");
+                }
+                catch (Exception ex)
+                {
+                    PacketLogged?.Invoke("LINK", $"Could not open link: {ex.Message}");
+                }
+            }
+            else
+            {
+                PacketLogged?.Invoke("LINK", "Blocked invalid or unsafe URL payload");
+            }
+        }
+        else if (header.Type == MessageType.SystemAction)
+        {
+            if (WireCodec.TryDecodeSystemAction(plaintext, out var actionOp))
+            {
+                _input.HandleSystemAction(actionOp);
+                PacketLogged?.Invoke("SYSTEM", $"Executed {actionOp}");
+            }
         }
         else
         {
@@ -545,6 +599,7 @@ public sealed class TlsPairingServer : IDisposable
     {
         _cts.Cancel();
         _listener?.Stop();
+        _fileManager.Dispose();
         _cert.Dispose();
         _cts.Dispose();
     }

@@ -59,25 +59,12 @@ object GlassCapabilities {
 fun GlassCard(
     modifier: Modifier = Modifier,
     blurEnabled: Boolean = true,
-    cornerRadius: Dp = 24.dp,
+    cornerRadius: Dp = 12.dp,
     accentGlow: Boolean = false,
     onClick: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val shape = RoundedCornerShape(cornerRadius)
-    val bgBrush = if (blurEnabled) {
-        Brush.verticalGradient(
-            colors = listOf(LinklyPalette.GlassFillTop, LinklyPalette.GlassFillBottom)
-        )
-    } else {
-        Brush.verticalGradient(
-            colors = listOf(LinklyPalette.GlassFallbackTop, LinklyPalette.GlassFallbackBottom)
-        )
-    }
-    val borderBrush = Brush.linearGradient(
-        colors = listOf(LinklyPalette.SpecularRimTopLeft, LinklyPalette.SpecularRimBottomRight)
-    )
-
     val interactiveModifier = if (onClick != null) {
         Modifier.clickable(onClick = onClick)
     } else {
@@ -87,21 +74,8 @@ fun GlassCard(
     Box(
         modifier = modifier
             .clip(shape)
-            .background(bgBrush, shape)
-            .drawWithContent {
-                drawContent()
-                if (accentGlow) {
-                    val glowTint = if (LinklyPalette.darkMode) Color(0x1C38BDF8) else Color(0x38FFFFFF)
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(glowTint, Color.Transparent),
-                            start = Offset.Zero,
-                            end = Offset(size.width * 0.6f, size.height * 0.45f)
-                        )
-                    )
-                }
-            }
-            .border(width = 1.5.dp, brush = borderBrush, shape = shape)
+            .background(LinklyPalette.DeepSlateBg, shape)
+            .border(width = 1.dp, color = LinklyPalette.SpecularRimTopLeft, shape = shape)
             .then(interactiveModifier),
         content = content
     )

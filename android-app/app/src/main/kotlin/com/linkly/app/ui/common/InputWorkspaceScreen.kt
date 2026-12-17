@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -82,7 +84,9 @@ fun InputWorkspaceScreen(
     latency: LatencySnapshot,
     onBackHome: () -> Unit
 ) {
+    var orientationMode by remember { mutableStateOf(ScreenOrientationMode.AUTO) }
     ImmersiveModeEffect()
+    OrientationLockEffect(orientationMode)
 
     val clampedInitial = initialPage.coerceIn(0, WORKSPACE_TABS.lastIndex)
     val pagerState = rememberPagerState(initialPage = clampedInitial, pageCount = { WORKSPACE_TABS.size })
@@ -249,7 +253,31 @@ fun InputWorkspaceScreen(
                         }
                     }
 
-                    Spacer(Modifier.width(16.dp))
+                    IconButton(
+                        onClick = { orientationMode = orientationMode.next() },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (orientationMode == ScreenOrientationMode.AUTO) {
+                                    LinklyPalette.PillSurfaceBg
+                                } else {
+                                    LinklyPalette.AccentBlue
+                                }
+                            )
+                            .border(1.dp, LinklyPalette.SpecularRimTopLeft, CircleShape)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ScreenRotation,
+                            contentDescription = "Orientation (${orientationMode.shortLabel})",
+                            tint = if (orientationMode == ScreenOrientationMode.AUTO) {
+                                LinklyPalette.TextPrimary
+                            } else {
+                                Color.White
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
@@ -269,7 +297,9 @@ fun InputWorkspaceScreen(
                         latency = latency,
                         onSwitchRoute = ::navigateToRoute,
                         onBack = onBackHome,
-                        showCornerSwitcher = false
+                        showCornerSwitcher = false,
+                        orientationMode = orientationMode,
+                        onCycleOrientation = { orientationMode = orientationMode.next() }
                     )
                     1 -> TrackpadScreen(
                         transportManager = transportManager,
@@ -277,13 +307,17 @@ fun InputWorkspaceScreen(
                         latency = latency,
                         onSwitchRoute = ::navigateToRoute,
                         onBack = onBackHome,
-                        showCornerSwitcher = false
+                        showCornerSwitcher = false,
+                        orientationMode = orientationMode,
+                        onCycleOrientation = { orientationMode = orientationMode.next() }
                     )
                     else -> PenTabletScreen(
                         transportManager = transportManager,
                         onSwitchRoute = ::navigateToRoute,
                         onBack = onBackHome,
-                        showCornerSwitcher = false
+                        showCornerSwitcher = false,
+                        orientationMode = orientationMode,
+                        onCycleOrientation = { orientationMode = orientationMode.next() }
                     )
                 }
             }

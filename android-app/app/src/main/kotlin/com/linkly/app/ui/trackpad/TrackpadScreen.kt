@@ -42,6 +42,8 @@ import com.linkly.app.net.LatencySnapshot
 import com.linkly.app.net.LinklyTransportManager
 import com.linkly.app.ui.common.CornerQuickSwitcher
 import com.linkly.app.ui.common.ImmersiveModeEffect
+import com.linkly.app.ui.common.OrientationLockEffect
+import com.linkly.app.ui.common.ScreenOrientationMode
 import com.linkly.app.ui.home.LinklyRoute
 import com.linkly.app.ui.hud.LatencyHudOverlay
 import com.linkly.app.ui.theme.AuroraBackdrop
@@ -58,10 +60,16 @@ fun TrackpadScreen(
     latency: LatencySnapshot,
     onSwitchRoute: (LinklyRoute) -> Unit,
     onBack: () -> Unit,
-    showCornerSwitcher: Boolean = true
+    showCornerSwitcher: Boolean = true,
+    orientationMode: ScreenOrientationMode = ScreenOrientationMode.AUTO,
+    onCycleOrientation: (() -> Unit)? = null
 ) {
+    var localOrientation by remember { mutableStateOf(ScreenOrientationMode.AUTO) }
+    val activeOrientation = if (onCycleOrientation != null) orientationMode else localOrientation
+
     if (showCornerSwitcher) {
         ImmersiveModeEffect()
+        OrientationLockEffect(activeOrientation)
     }
 
     var sensitivity by remember { mutableFloatStateOf(1.25f) }
@@ -95,6 +103,17 @@ fun TrackpadScreen(
                         color = LinklyPalette.AccentCyan,
                         fontSize = 11.5.sp,
                         maxLines = 1
+                    )
+                }
+                if (showCornerSwitcher || onCycleOrientation != null) {
+                    FilterChip(
+                        selected = activeOrientation != ScreenOrientationMode.AUTO,
+                        onClick = {
+                            if (onCycleOrientation != null) onCycleOrientation()
+                            else localOrientation = localOrientation.next()
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        label = { Text(activeOrientation.shortLabel, fontSize = 11.sp) }
                     )
                 }
             }

@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Threading;
 using System.Windows.Forms;
 using LinklyAgent.Protocol;
 
@@ -12,7 +13,9 @@ public sealed class WebcamReceiverForm : Form
     private readonly PictureBox _videoBox;
     private readonly Label _hudLabel;
     private readonly CheckBox _mirrorCheck;
+    private readonly Font _hudFont;
     private readonly Stopwatch _fpsWatch = Stopwatch.StartNew();
+    private int _pendingUiFrames;
     private int _frameWindow;
     private double _fps;
 
@@ -22,35 +25,36 @@ public sealed class WebcamReceiverForm : Form
         Size = new Size(760, 560);
         MinimumSize = new Size(480, 360);
         StartPosition = FormStartPosition.CenterScreen;
-        BackColor = Color.FromArgb(7, 11, 20);
-        ForeColor = Color.FromArgb(241, 245, 249);
+        BackColor = LinklyTheme.BgTop;
+        ForeColor = LinklyTheme.TextPrimary;
         DoubleBuffered = true;
+        _hudFont = LinklyTheme.UiFont(9f, FontStyle.Bold);
 
         var topBar = new Panel
         {
             Dock = DockStyle.Top,
-            Height = 40,
-            BackColor = Color.FromArgb(13, 20, 36),
-            Padding = new Padding(12, 8, 12, 8)
+            Height = 44,
+            BackColor = LinklyTheme.GlassFill,
+            Padding = new Padding(14, 10, 14, 10)
         };
 
         _hudLabel = new Label
         {
-            Text = "Waiting for Android Linkly Webcam stream...",
-            Font = new Font("Consolas", 9.5f, FontStyle.Bold),
-            ForeColor = Color.FromArgb(52, 211, 153),
+            Text = "Waiting for Phone Camera stream...",
+            Font = _hudFont,
+            ForeColor = LinklyTheme.Emerald,
             AutoSize = true,
-            Location = new Point(12, 11)
+            Location = new Point(14, 13)
         };
 
         _mirrorCheck = new CheckBox
         {
             Text = "Mirror Horizontal",
-            ForeColor = Color.FromArgb(203, 213, 225),
+            ForeColor = LinklyTheme.TextPrimary,
             AutoSize = true,
             Checked = false,
             Anchor = AnchorStyles.Top | AnchorStyles.Right,
-            Location = new Point(600, 10)
+            Location = new Point(600, 12)
         };
 
         topBar.Controls.Add(_hudLabel);
@@ -60,11 +64,12 @@ public sealed class WebcamReceiverForm : Form
         {
             Dock = DockStyle.Fill,
             SizeMode = PictureBoxSizeMode.Zoom,
-            BackColor = Color.Black
+            BackColor = Color.FromArgb(16, 16, 16)
         };
 
         Controls.Add(_videoBox);
         Controls.Add(topBar);
+        HandleCreated += (_, _) => WindowGlassHelper.ApplyBackdrop(this, 0);
     }
 
     public void UpdateFrame(MediaFrameHeader header, byte[] jpegBytes)
@@ -72,16 +77,46 @@ public sealed class WebcamReceiverForm : Form
         if (IsDisposed) return;
         if (InvokeRequired)
         {
-            try { BeginInvoke(() => UpdateFrame(header, jpegBytes)); }
-            catch { }
+            if (!IsHandleCreated) return;
+            // Drop stale video frames (>2 queued) so input/UI loop never stalls
+            if (Interlocked.Increment(ref _pendingUiFrames) > 2)
+            {
+                Interlocked.Decrement(ref _pendingUiFrames);
+                return;
+            }
+            try
+            {
+                BeginInvoke(() =>
+                {
+                    try
+                    {
+                        ApplyDecodedFrame(header, jpegBytes);
+                    }
+                    finally
+                    {
+                        Interlocked.Decrement(ref _pendingUiFrames);
+                    }
+                });
+            }
+            catch
+            {
+                Interlocked.Decrement(ref _pendingUiFrames);
+            }
             return;
         }
 
+        ApplyDecodedFrame(header, jpegBytes);
+    }
+
+    private void ApplyDecodedFrame(MediaFrameHeader header, byte[] jpegBytes)
+    {
+        if (IsDisposed) return;
+        Bitmap? bmp = null;
         try
         {
             using var ms = new MemoryStream(jpegBytes);
             using var tmp = Image.FromStream(ms);
-            var bmp = new Bitmap(tmp);
+            bmp = new Bitmap(tmp);
             if (_mirrorCheck.Checked)
             {
                 bmp.RotateFlip(RotateFlipType.RotateNoneFlipX);
@@ -89,6 +124,7 @@ public sealed class WebcamReceiverForm : Form
 
             var old = _videoBox.Image;
             _videoBox.Image = bmp;
+            bmp = null;
             old?.Dispose();
 
             _frameWindow++;
@@ -103,5 +139,21 @@ public sealed class WebcamReceiverForm : Form
         catch
         {
         }
+        finally
+        {
+            bmp?.Dispose();
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            var img = _videoBox.Image;
+            _videoBox.Image = null;
+            img?.Dispose();
+            _hudFont.Dispose();
+        }
+        base.Dispose(disposing);
     }
 }

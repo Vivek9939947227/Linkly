@@ -1,0 +1,31 @@
+# Keystores, Signing Secrets & Local Env
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.snk
+keystore.properties
+local.properties
+.env
+.env.local
+
+# Android Build Outputs
+android-app/.gradle/
+android-app/.idea/
+android-app/build/
+android-app/*/build/
+android-app/*.iml
+
+# Windows .NET Build Outputs & Installer Staging
+windows-agent/bin/
+windows-agent/obj/
+windows-agent/*/bin/
+windows-agent/*/obj/
+dist/
+dist-android/
+dist-windows/
+dist-sim/
+dist-installer/
+
+# Node Relay Dependencies
+relay-server/node_modules/

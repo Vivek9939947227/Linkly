@@ -1,8 +1,12 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
+using System.Windows.Forms;
 using LinklyAgent.Protocol;
 
 namespace LinklyAgent.Input;
@@ -30,9 +34,27 @@ public sealed class InputDispatcher : IDisposable
     private const uint KEYEVENTF_KEYUP = 0x0002;
     private const uint KEYEVENTF_UNICODE = 0x0004;
 
+    private sealed class ClipboardImageAccumulator
+    {
+        public readonly byte[][] Chunks;
+        public readonly bool AutoPaste;
+        public int ReceivedCount;
+        public long TotalBytes;
+        public long CreatedTickMs;
+
+        public ClipboardImageAccumulator(int totalChunks, bool autoPaste)
+        {
+            Chunks = new byte[totalChunks][];
+            AutoPaste = autoPaste;
+            CreatedTickMs = Environment.TickCount64;
+        }
+    }
+
     private readonly object _gate = new();
+    private readonly object _clipboardGate = new();
     private readonly PenInjector _penInjector;
     private readonly HashSet<ushort> _heldKeys = new();
+    private readonly Dictionary<uint, ClipboardImageAccumulator> _clipboardPending = new();
     private byte _heldMouseButtons;
 
     public PenInjector Pen => _penInjector;
@@ -60,6 +82,44 @@ public sealed class InputDispatcher : IDisposable
                 break;
             case MessageType.Key:
                 HandleKeyPayload(payload);
+                break;
+            case MessageType.ClipboardImage:
+                HandleClipboardImagePayload(payload.ToArray());
+                break;
+            case MessageType.SystemAction:
+                if (WireCodec.TryDecodeSystemAction(payload, out var sysOp))
+                {
+                    HandleSystemAction(sysOp);
+                }
+                break;
+        }
+    }
+
+    public void HandleSystemAction(SystemActionOp op)
+    {
+        switch (op)
+        {
+            case SystemActionOp.PlayPause:
+                SendVirtualKey(0xB3); // VK_MEDIA_PLAY_PAUSE
+                break;
+            case SystemActionOp.NextTrack:
+                SendVirtualKey(0xB0); // VK_MEDIA_NEXT_TRACK
+                break;
+            case SystemActionOp.PrevTrack:
+                SendVirtualKey(0xB1); // VK_MEDIA_PREV_TRACK
+                break;
+            case SystemActionOp.VolumeUp:
+                SendVirtualKey(0xAF); // VK_VOLUME_UP
+                break;
+            case SystemActionOp.VolumeDown:
+                SendVirtualKey(0xAE); // VK_VOLUME_DOWN
+                break;
+            case SystemActionOp.VolumeMute:
+                SendVirtualKey(0xAD); // VK_VOLUME_MUTE
+                break;
+            case SystemActionOp.LockPc:
+                ReleaseAll();
+                _ = LockWorkStation();
                 break;
         }
     }
@@ -135,7 +195,125 @@ public sealed class InputDispatcher : IDisposable
         string text = Encoding.UTF8.GetString(payload.Slice(4, byteLen));
         foreach (char utf16Unit in text)
         {
+            if (utf16Unit == '\r') continue;
+            if (utf16Unit == '\n')
+            {
+                SendVirtualKey(0x0D);
+                continue;
+            }
             SendUnicodeUnit(utf16Unit);
+        }
+    }
+
+    public bool HandleClipboardImagePayload(byte[] payload)
+    {
+        if (!WireCodec.TryDecodeClipboardImage(payload, out var chunk)) return false;
+        if (chunk.TotalChunks == 0 || chunk.TotalChunks > 256 || chunk.ChunkIndex >= chunk.TotalChunks) return false;
+
+        byte[]? assembled = null;
+        bool autoPaste = chunk.AutoPaste;
+        long now = Environment.TickCount64;
+
+        lock (_clipboardGate)
+        {
+            if (_clipboardPending.Count > 4)
+            {
+                var stale = new List<uint>();
+                foreach (var kv in _clipboardPending)
+                {
+                    if (now - kv.Value.CreatedTickMs > 15_000) stale.Add(kv.Key);
+                }
+                foreach (uint k in stale) _clipboardPending.Remove(k);
+                if (_clipboardPending.Count > 4) _clipboardPending.Clear();
+            }
+
+            if (!_clipboardPending.TryGetValue(chunk.ImageId, out var acc) || acc.Chunks.Length != chunk.TotalChunks)
+            {
+                acc = new ClipboardImageAccumulator(chunk.TotalChunks, chunk.AutoPaste);
+                _clipboardPending[chunk.ImageId] = acc;
+            }
+
+            if (acc.Chunks[chunk.ChunkIndex] is null)
+            {
+                acc.Chunks[chunk.ChunkIndex] = chunk.Data;
+                acc.ReceivedCount++;
+                acc.TotalBytes += chunk.Data.Length;
+            }
+
+            if (acc.TotalBytes > 12 * 1024 * 1024)
+            {
+                _clipboardPending.Remove(chunk.ImageId);
+                return false;
+            }
+
+            if (acc.ReceivedCount == acc.Chunks.Length)
+            {
+                _clipboardPending.Remove(chunk.ImageId);
+                assembled = new byte[acc.TotalBytes];
+                int offset = 0;
+                foreach (byte[] part in acc.Chunks)
+                {
+                    Buffer.BlockCopy(part, 0, assembled, offset, part.Length);
+                    offset += part.Length;
+                }
+                autoPaste = acc.AutoPaste;
+            }
+        }
+
+        if (assembled is null) return false;
+        if (!TrySetClipboardImageSta(assembled)) return false;
+        if (autoPaste)
+        {
+            SendCtrlV();
+        }
+        return true;
+    }
+
+    private static bool TrySetClipboardImageSta(byte[] encodedBytes)
+    {
+        bool ok = false;
+        using var done = new ManualResetEventSlim(false);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                using var ms = new MemoryStream(encodedBytes, writable: false);
+                using var decoded = Image.FromStream(ms, useEmbeddedColorManagement: false, validateImageData: true);
+                using var bmp = new Bitmap(decoded);
+                Clipboard.SetImage(bmp);
+                ok = true;
+            }
+            catch
+            {
+                ok = false;
+            }
+            finally
+            {
+                done.Set();
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "LinklyClipboardSTA"
+        };
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        done.Wait(2000);
+        return ok;
+    }
+
+    private void SendCtrlV()
+    {
+        lock (_gate)
+        {
+            var inputs = new[]
+            {
+                new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0xA2 } } },
+                new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x56 } } },
+                new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0x56, dwFlags = KEYEVENTF_KEYUP } } },
+                new INPUT { type = INPUT_KEYBOARD, u = new InputUnion { ki = new KEYBDINPUT { wVk = 0xA2, dwFlags = KEYEVENTF_KEYUP } } }
+            };
+            _ = SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<INPUT>());
         }
     }
 
@@ -228,12 +406,19 @@ public sealed class InputDispatcher : IDisposable
 
     public void Dispose()
     {
+        lock (_clipboardGate)
+        {
+            _clipboardPending.Clear();
+        }
         ReleaseAll();
         _penInjector.Dispose();
     }
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern bool LockWorkStation();
 
     [StructLayout(LayoutKind.Sequential)]
     private struct INPUT { public uint type; public InputUnion u; }

@@ -1,17 +1,22 @@
-# Linkly — Living Project Notes (Phase 5B: Complete Liquid Glass UI/UX)
+# Linkly — Living Project Notes (Phase 7C: Final Performance, R8 & Release Packaging)
 
-## Export Bundle Contents (`linkly-phase5-bundle.zip` — 65 files total)
-1. **`windows-agent/` (20 files, .NET 8 / C# 12)**:
-   - **Liquid Glass Desktop Controls (`GlassControls.cs`, `MainDashboardForm.cs`, `PairingForm.cs`, `TrayApplicationContext.cs`)**: Deep obsidian-midnight aurora backdrop (`LinklyTheme.PaintAuroraBackdrop`), Windows 11 DWM Mica / Acrylic / Mica Alt selector (`WindowGlassHelper.ApplyBackdrop`) with Win10 crisp fallback, 3-layer specular `GlassCard` with `AccentGlow`, `LiquidPillBadge`, `LiquidProgressBar`, circular icon-orb `GlassNavItem`, capsule `GlassActionButton`, and strict C# WinForms font compatibility (`FontStyle.Regular` / `FontStyle.Bold`, `LinklyTheme.GlassBorderHover`).
-   - **7-Section Navigation Sidebar**: `Device Connection`, `Keyboard & Mouse`, `File Sharing`, `Remote Control` (honest "Coming in Phase 6" preview — zero fake buttons), `Second Screen` (honest "Coming in Phase 6 · Requires Windows IDD Driver" preview), `Camera & Microphone`, and `Settings`.
-   - **Clean Main View + Advanced Diagnostics Modal**: Raw adapter IPs, TCP/UDP port numbers, TLS SHA-256 fingerprint pin, pairing URI, and Live Packet Log are hidden from `Device Connection` and tucked neatly inside **Settings → Advanced Diagnostics**.
-   - **Worldwide Relay Client + DPAPI (`RemoteRelayClient.cs`)**: Outbound `wss://` relay client with ECDH P-256 + AES-128-GCM, DPAPI token persistence, two-arg `TryGetProperty("deviceName", out var devNameEl)`, and strictly zero `Span<>`/`ref` inside `async` methods.
-2. **`android-app/` (37 files, `versionName = "1.0.0-phase5"`)**:
-   - **Liquid Glass UI (`LinklyTheme.kt`, `GlassCapabilities.kt`, `LatencyHudOverlay.kt`, `LinklyHomeScreen.kt`, `PairingSheet.kt`, `TrackpadScreen.kt`, `KeyboardScreen.kt`, `InputWorkspaceScreen.kt`, `FileShareScreen.kt`)**: `AuroraBackdrop` obsidian-aurora canvas, 3-layer specular `GlassCard` with top-left refraction sheen, capsule pills, circular icon orbs, smooth animated transitions, and `>= 48.dp` touch targets. Zero blur/glass cards on `PenTabletScreen.kt`, `ImmersiveModeAndSwitcher.kt`, and `WebcamScreen.kt`.
-   - **Prominent Gboard CTA (`KeyboardScreen.kt`)**: Full-width capsule **Show Keyboard (Gboard)** CTA alongside confirmed `TEXT_ACK` auto-clear and live Gboard diff streaming.
-   - **Smart Auto-Failover & Worldwide Relay (`LinklyTransportManager.kt`, `RemoteRelayTransport.kt`)**: Automatic **USB → Wi-Fi → Worldwide Remote** switching with persistent foreground service and `ProtocolCodecTest.kt` (`utf8Text = "Hi 🚀"`).
+## Export Bundle Contents (`linkly-release-bundle.zip` — 70 files total)
+1. **`windows-agent/` (21 files, .NET 8 / C# 12)**:
+   - **Windows 11 Fluent Design System (`GlassControls.cs`, `MainDashboardForm.cs`, `PairingForm.cs`)**: System-adaptive `LinklyThemeMode { System, Light, Dark }` reading Windows `AppsUseLightTheme`, clean `#F3F3F3` / `#202020` Mica canvas, elevated `#FFFFFF` / `#2B2B2B` hairline cards, crisp `210px` left navigation rail with vector `GraphicsPath` icons + `3px` accent pill, and zero developer jargon on main screens.
+   - **Smart Ecosystem Extras (`WireCodec.cs`, `TlsPairingServer.cs`, `InputDispatcher.cs`, `MainDashboardForm.cs`)**:
+     - `MessageType.OpenUrl = 17` with strict `http://` / `https://` validation launching in the default browser.
+     - `MessageType.SystemAction = 18` supporting Media Play/Pause/Next/Prev, Volume Up/Down/Mute, and `LockWorkStation()`.
+     - `MessageType.ClipboardText = 19` powering **Send PC Clipboard** + optional 900ms Auto-sync to Android.
+     - 6-byte `PING` battery telemetry showing `Phone · <pct>% · Connected` / `Charging` in the Windows header.
+   - **Clipboard Image & Screenshot Paste (`WireCodec.cs`, `InputDispatcher.cs`, `TlsPairingServer.cs`)**: `MessageType.ClipboardImage = 16` (`44_000`B chunk size), multi-chunk reassembly by `imageId`, dedicated `ApartmentState.STA` WinForms `Clipboard.SetImage(bmp)`, and reliable `SendVirtualKey(0x0D)` for newlines.
+   - **Zero-Leak GDI+ & Resource Audit**: Cached `ConcurrentDictionary` UI/Mono GDI `Font` pool, `using`-guarded `Pen`/`SolidBrush`/`GraphicsPath`/`Bitmap`/`Stream` lifetimes, exception-safe `Bitmap` swap in `WebcamReceiverForm`, explicit disposal of QR bitmaps, HICONs, timers, off-form diagnostics controls (`_ipCombo`, `_diagUriLabel`, `_diagPacketsLabel`, `_logList`), `FileTransferManager`, and `RemoteRelayClient` pending approvals.
+   - **Installer Packaging (`windows-agent/installer/Linkly.iss`)**: Inno Setup 6 script installing into `{autopf}\Linkly` with Private-network firewall rules (TCP 48200 / UDP 48201), clean uninstall, and non-elevated launch (`runasoriginaluser`).
+2. **`android-app/` (38 files, `versionCode = 8`, `versionName = "1.0.0"`)**:
+   - **Windows 11 Fluent Mobile Companion (`LinklyTheme.kt`, `GlassCapabilities.kt`, `LinklyHomeScreen.kt`, `PairingSheet.kt`, `MainActivity.kt`)**: `LinklyThemeMode { SYSTEM, LIGHT, DARK }` following OS theme by default, crisp `12.dp` `1.dp`-bordered cards, `#0067C0` / `#60CDFF` accents, **Quick Controls** card (Prev, Play, Next, Vol-, Vol+, Lock PC, Send Link to PC), and Android `ACTION_SEND` (`text/plain`) share-sheet receiver.
+   - **4-Slide Rotatable Keyboard Dashboard (`KeyboardScreen.kt`, `ImmersiveModeAndSwitcher.kt`, `InputWorkspaceScreen.kt`, `TrackpadScreen.kt`, `PenTabletScreen.kt`)**: Zero visible text box; hidden 1dp `BasicTextField` Gboard IME bridge; Top Mouse Pad with corner live **Pen Tab** toggle; `SCREEN_ORIENTATION_FULL_SENSOR` with 1-tap `Auto -> Port -> Land` lock pill.
+   - **Smart Ecosystem & Lifecycle Audit (`BinaryCodec.kt`, `LinklyTransportManager.kt`, `WebcamScreen.kt`, `LinklyConnectionService.kt`)**: Clean Camera2 `Surface.release()` + `ON_STOP`/`ON_START`/`onDisconnected` cleanup, daemon TCP/UDP socket loops, `unregisterNetworkCallback()`, and clean `Bitmap.recycle()` on clipboard image transfers.
+   - **R8 Full Mode, Resource Shrinking, ABI Split & Signing (`gradle.properties`, `app/build.gradle.kts`, `app/proguard-rules.pro`)**: `android.enableR8.fullMode=true`, `isMinifyEnabled = true`, `isShrinkResources = true`, `arm64-v8a` ABI split, and `keystore.properties` / env var release signing with debug fallback.
 3. **`relay-server/` (5 files — Node.js + `ws`)**:
    - Zero-knowledge E2E binary relay (`server.js`, `package.json`, `render.yaml`, `Dockerfile`, `DEPLOY.md`) with 8-char single-use pairing codes and 5 attempts/min rate limit.
-4. **CI & Local Build Automation (3 files)**:
-   - `.github/workflows/build.yml`: `actions/setup-java@v5` (JDK 17, Temurin), preinstalled `$ANDROID_HOME` SDK license acceptance (no `setup-android@v3`), `gradle/actions/setup-gradle@v4`, `:protocol:test :app:assembleDebug`, and .NET 8 xUnit publish of `Linkly-Windows-Agent.exe` and `Linkly-Agent-Sim.exe`.
-   - `build-local.bat`: Local .NET 8 test + publish script.
+4. **CI, Signing & Documentation (6 files)**:
+   - `.github/workflows/build.yml` (running `:protocol:test`, `:app:assembleDebug`, `:app:assembleRelease`, `dotnet test`, and publishing Windows EXEs + Debug & Release APKs), `build-local.bat`, `.gitignore`, `SIGNING_AND_RELEASE.md`, `README.md`, and `PROJECT_NOTES.md`.

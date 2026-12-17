@@ -21,18 +21,35 @@ android {
         applicationId = "com.linkly.app"
         minSdk = 29
         targetSdk = 35
-        versionCode = 7
-        versionName = "1.0.0-phase5"
+        versionCode = 8
+        versionName = "1.0.0"
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a")
+            isUniversalApk = false
+        }
     }
 
     signingConfigs {
-        val storePath = keystoreProps.getProperty("storeFile") ?: System.getenv("LINKLY_KEYSTORE_FILE")
+        val storePath = keystoreProps.getProperty("storeFile")
+            ?: System.getenv("STORE_FILE")
+            ?: System.getenv("LINKLY_KEYSTORE_FILE")
         if (!storePath.isNullOrBlank()) {
             create("release") {
                 storeFile = file(storePath)
-                storePassword = keystoreProps.getProperty("storePassword") ?: System.getenv("LINKLY_STORE_PASSWORD")
-                keyAlias = keystoreProps.getProperty("keyAlias") ?: System.getenv("LINKLY_KEY_ALIAS")
-                keyPassword = keystoreProps.getProperty("keyPassword") ?: System.getenv("LINKLY_KEY_PASSWORD")
+                storePassword = keystoreProps.getProperty("storePassword")
+                    ?: System.getenv("STORE_PASSWORD")
+                    ?: System.getenv("LINKLY_STORE_PASSWORD")
+                keyAlias = keystoreProps.getProperty("keyAlias")
+                    ?: System.getenv("KEY_ALIAS")
+                    ?: System.getenv("LINKLY_KEY_ALIAS")
+                keyPassword = keystoreProps.getProperty("keyPassword")
+                    ?: System.getenv("KEY_PASSWORD")
+                    ?: System.getenv("LINKLY_KEY_PASSWORD")
             }
         }
     }
@@ -45,7 +62,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
-            signingConfigs.findByName("release")?.let { signingConfig = it }
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
         debug {
             applicationIdSuffix = ".debug"

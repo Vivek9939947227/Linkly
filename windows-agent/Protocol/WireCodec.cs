@@ -20,7 +20,22 @@ public enum MessageType : byte
     FileChunk = 12,
     FileAck = 13,
     TextAck = 14,
-    FileControl = 15
+    FileControl = 15,
+    ClipboardImage = 16,
+    OpenUrl = 17,
+    SystemAction = 18,
+    ClipboardText = 19
+}
+
+public enum SystemActionOp : byte
+{
+    PlayPause = 1,
+    NextTrack = 2,
+    PrevTrack = 3,
+    VolumeUp = 4,
+    VolumeDown = 5,
+    VolumeMute = 6,
+    LockPc = 7
 }
 
 public enum FileControlOp : byte
@@ -64,6 +79,15 @@ public readonly record struct FileAckInfo(
     string Sha256Hex = ""
 );
 
+public readonly record struct ClipboardImageChunk(
+    uint ImageId,
+    ushort ChunkIndex,
+    ushort TotalChunks,
+    byte Format,
+    bool AutoPaste,
+    byte[] Data
+);
+
 public readonly record struct MediaFrameHeader(
     byte StreamId,
     byte Codec,
@@ -98,6 +122,7 @@ public static class WireCodec
     public const int TagBytes = 16;
     public const int InputRecordBytes = 32;
     public const int FileChunkSize = 64_000;
+    public const int ClipboardImageChunkSize = 44_000;
     public const byte DirPhoneToPc = 0;
     public const byte DirPcToPhone = 1;
 
@@ -200,6 +225,148 @@ public static class WireCodec
         var op = (FileControlOp)payload[4];
         ulong offset = BinaryPrimitives.ReadUInt64LittleEndian(payload[5..13]);
         ctrl = new FileControlInfo(id, op, offset);
+        return true;
+    }
+
+    public static byte[] EncodeClipboardImage(
+        uint imageId,
+        ushort chunkIndex,
+        ushort totalChunks,
+        byte format,
+        bool autoPaste,
+        byte[] data,
+        int offset = 0,
+        int? count = null)
+    {
+        int len = count ?? (data.Length - offset);
+        var buf = new byte[10 + len];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), imageId);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(4, 2), chunkIndex);
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(6, 2), totalChunks);
+        buf[8] = format;
+        buf[9] = (byte)(autoPaste ? 1 : 0);
+        if (len > 0)
+        {
+            Buffer.BlockCopy(data, offset, buf, 10, len);
+        }
+        return buf;
+    }
+
+    public static bool TryDecodeClipboardImage(ReadOnlySpan<byte> payload, out ClipboardImageChunk chunk)
+    {
+        chunk = default;
+        if (payload.Length < 10) return false;
+        uint imageId = BinaryPrimitives.ReadUInt32LittleEndian(payload[0..4]);
+        ushort chunkIndex = BinaryPrimitives.ReadUInt16LittleEndian(payload[4..6]);
+        ushort totalChunks = BinaryPrimitives.ReadUInt16LittleEndian(payload[6..8]);
+        byte format = payload[8];
+        bool autoPaste = payload[9] != 0;
+        byte[] data = payload.Length > 10 ? payload[10..].ToArray() : Array.Empty<byte>();
+        chunk = new ClipboardImageChunk(imageId, chunkIndex, totalChunks, format, autoPaste, data);
+        return true;
+    }
+
+    public static byte[] EncodePingBattery(uint clientTxUs, byte batteryPercent, bool isCharging)
+    {
+        var buf = new byte[6];
+        BinaryPrimitives.WriteUInt32LittleEndian(buf.AsSpan(0, 4), clientTxUs);
+        buf[4] = Math.Min((byte)100, batteryPercent);
+        buf[5] = (byte)(isCharging ? 1 : 0);
+        return buf;
+    }
+
+    public static bool TryDecodePingBattery(ReadOnlySpan<byte> payload, out byte batteryPercent, out bool isCharging)
+    {
+        if (payload.Length >= 6)
+        {
+            batteryPercent = Math.Min((byte)100, payload[4]);
+            isCharging = payload[5] != 0;
+            return true;
+        }
+        if (payload.Length == 2)
+        {
+            batteryPercent = Math.Min((byte)100, payload[0]);
+            isCharging = payload[1] != 0;
+            return true;
+        }
+        batteryPercent = 0;
+        isCharging = false;
+        return false;
+    }
+
+    public static bool IsValidHttpUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+        string trimmed = raw.Trim();
+        if (trimmed.Length < 10 || trimmed.Length > 2048) return false;
+        if (Encoding.UTF8.GetByteCount(trimmed) > 2048) return false;
+        foreach (char c in trimmed)
+        {
+            if (c <= 0x20 || c == 0x7F) return false;
+        }
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
+        if (!string.Equals(uri.Scheme, "http", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(uri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+        return !string.IsNullOrWhiteSpace(uri.Host);
+    }
+
+    public static byte[] EncodeOpenUrl(string url)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(url ?? "");
+        if (utf8.Length > 2048) throw new ArgumentException("URL exceeds 2048 UTF-8 bytes");
+        var buf = new byte[2 + utf8.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(0, 2), (ushort)utf8.Length);
+        utf8.CopyTo(buf, 2);
+        return buf;
+    }
+
+    public static bool TryDecodeOpenUrl(ReadOnlySpan<byte> payload, out string url)
+    {
+        url = "";
+        if (payload.Length < 2) return false;
+        ushort len = BinaryPrimitives.ReadUInt16LittleEndian(payload[0..2]);
+        if (len == 0 || len > 2048 || payload.Length != 2 + len) return false;
+        string candidate = Encoding.UTF8.GetString(payload.Slice(2, len));
+        if (!IsValidHttpUrl(candidate)) return false;
+        url = candidate.Trim();
+        return true;
+    }
+
+    public static byte[] EncodeSystemAction(SystemActionOp op) => new[] { (byte)op };
+
+    public static bool TryDecodeSystemAction(ReadOnlySpan<byte> payload, out SystemActionOp op)
+    {
+        op = default;
+        if (payload.Length < 1) return false;
+        byte v = payload[0];
+        if (v < (byte)SystemActionOp.PlayPause || v > (byte)SystemActionOp.LockPc) return false;
+        op = (SystemActionOp)v;
+        return true;
+    }
+
+    public static byte[] EncodeClipboardText(string text)
+    {
+        byte[] utf8 = Encoding.UTF8.GetBytes(text ?? "");
+        if (utf8.Length > 60000)
+        {
+            Array.Resize(ref utf8, 60000);
+        }
+        var buf = new byte[2 + utf8.Length];
+        BinaryPrimitives.WriteUInt16LittleEndian(buf.AsSpan(0, 2), (ushort)utf8.Length);
+        utf8.CopyTo(buf, 2);
+        return buf;
+    }
+
+    public static bool TryDecodeClipboardText(ReadOnlySpan<byte> payload, out string text)
+    {
+        text = "";
+        if (payload.Length < 2) return false;
+        ushort len = BinaryPrimitives.ReadUInt16LittleEndian(payload[0..2]);
+        if (payload.Length != 2 + len) return false;
+        text = Encoding.UTF8.GetString(payload.Slice(2, len));
         return true;
     }
 

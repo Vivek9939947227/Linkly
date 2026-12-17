@@ -1,17 +1,28 @@
 package com.linkly.app.net
 
+import android.content.ClipDescription
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
+import java.io.ByteArrayOutputStream
 import com.linkly.protocol.BinaryCodec
 import com.linkly.protocol.ClockSyncMath
 import com.linkly.protocol.FailoverRoute
@@ -21,6 +32,7 @@ import com.linkly.protocol.MessageType
 import com.linkly.protocol.ProtocolConst
 import com.linkly.protocol.RemotePairingParser
 import com.linkly.protocol.SpscRingBuffer
+import com.linkly.protocol.SystemActionOp
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +82,13 @@ enum class FileTransferStatus(val label: String) {
 
 enum class OverwriteChoice { OVERWRITE, RENAME, SKIP }
 
+sealed class ClipboardSendResult {
+    data class TextSent(val charCount: Int) : ClipboardSendResult()
+    data class ImageSent(val byteCount: Int, val chunks: Int) : ClipboardSendResult()
+    data object Empty : ClipboardSendResult()
+    data class Error(val reason: String) : ClipboardSendResult()
+}
+
 data class FileOverwritePrompt(
     val transferId: Int,
     val fileName: String,
@@ -111,7 +130,12 @@ data class TransportUiState(
     val latency: LatencySnapshot = LatencySnapshot(),
     val pcScreenWidth: Int = 1920,
     val pcScreenHeight: Int = 1080,
-    val lastRemoteText: String = ""
+    val lastRemoteText: String = "",
+    val phoneBatteryPercent: Int? = null,
+    val phoneCharging: Boolean = false,
+    val lastRemoteClipboard: String = "",
+    val pendingSharedUrl: String? = null,
+    val lastLinkNotice: String = ""
 )
 
 private data class SessionTarget(
@@ -188,6 +212,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
     private var pendingCollisionMeta: Pair<FileMetaInfo, String>? = null
     private var lastTarget: SessionTarget? = null
     private var reconnectFuture: ScheduledFuture<*>? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     @Volatile private var sessionKey: ByteArray? = null
     @Volatile private var sessionSalt: ByteArray? = null
@@ -556,7 +581,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
                         scheduleReconnect("Heartbeat timeout (>10s)")
                         return@scheduleWithFixedDelay
                     }
-                    sendReliableTcp(MessageType.PING, ByteArray(0))
+                    sendReliableTcp(MessageType.PING, buildPingPayload())
                 }
             } catch (_: Exception) {
             }
@@ -564,6 +589,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
     }
 
     private fun registerNetworkCallback() {
+        if (networkCallback != null) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val req = NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -587,7 +613,16 @@ class LinklyTransportManager private constructor(private val context: Context) {
                 }
             }
         }
-        runCatching { cm.registerNetworkCallback(req, cb) }
+        if (runCatching { cm.registerNetworkCallback(req, cb) }.isSuccess) {
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(cb) }
     }
 
     @Synchronized
@@ -730,12 +765,191 @@ class LinklyTransportManager private constructor(private val context: Context) {
         sendReliableTcp(MessageType.INPUT, payload)
     }
 
+    private fun readBatteryStatus(): Pair<Int, Boolean> {
+        val bm = context.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        val level = intent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+        val scale = intent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100)?.coerceAtLeast(1) ?: 100
+        val pctFromIntent = if (level >= 0) ((level * 100) / scale).coerceIn(0, 100) else null
+        val pct = pctFromIntent
+            ?: bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)?.takeIf { it in 0..100 }
+            ?: 100
+        val status = intent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL ||
+            (bm?.isCharging == true)
+        return pct to charging
+    }
+
+    private fun buildPingPayload(): ByteArray {
+        val (pct, charging) = readBatteryStatus()
+        _state.value = _state.value.copy(phoneBatteryPercent = pct, phoneCharging = charging)
+        val nowUs = (System.nanoTime() / 1_000L).toInt()
+        return BinaryCodec.encodePingBattery(nowUs, pct, charging)
+    }
+
     fun sendPingNow() {
-        sendReliableTcp(MessageType.PING, ByteArray(0))
+        sendReliableTcp(MessageType.PING, buildPingPayload())
+    }
+
+    fun sendOpenUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!BinaryCodec.isValidHttpUrl(trimmed)) {
+            _state.value = _state.value.copy(lastLinkNotice = "Enter a valid http:// or https:// link.")
+            return false
+        }
+        if (!_state.value.connected) {
+            _state.value = _state.value.copy(
+                pendingSharedUrl = trimmed,
+                lastLinkNotice = "Connect to your PC to open link."
+            )
+            return false
+        }
+        sendReliableTcp(MessageType.OPEN_URL, BinaryCodec.encodeOpenUrl(trimmed))
+        _state.value = _state.value.copy(
+            pendingSharedUrl = null,
+            lastLinkNotice = "Opened on PC"
+        )
+        return true
+    }
+
+    fun handleSharedLinkText(rawText: String) {
+        val extracted = extractFirstHttpUrl(rawText)
+        if (extracted == null) {
+            _state.value = _state.value.copy(lastLinkNotice = "Shared text has no valid http(s) link.")
+            return
+        }
+        sendOpenUrl(extracted)
+    }
+
+    fun clearPendingSharedUrl() {
+        _state.value = _state.value.copy(pendingSharedUrl = null)
+    }
+
+    fun clearLinkNotice() {
+        _state.value = _state.value.copy(lastLinkNotice = "")
+    }
+
+    fun sendSystemAction(op: Byte): Boolean {
+        if (!_state.value.connected) return false
+        sendReliableTcp(MessageType.SYSTEM_ACTION, BinaryCodec.encodeSystemAction(op))
+        return true
+    }
+
+    private fun extractFirstHttpUrl(raw: String): String? {
+        val tokens = raw.trim().split(Regex("\\s+"))
+        for (token in tokens) {
+            val cleaned = token.trim(',', '.', ';', ')', ']', '>', '"', '\'')
+            if (BinaryCodec.isValidHttpUrl(cleaned)) return cleaned
+        }
+        return if (BinaryCodec.isValidHttpUrl(raw.trim())) raw.trim() else null
     }
 
     fun sendReleaseAll() {
         sendReliableTcp(MessageType.RELEASE_ALL, ByteArray(0))
+    }
+
+    fun sendClipboardImage(imageBytes: ByteArray, format: Byte, autoPaste: Boolean): Int {
+        if (!_state.value.connected || imageBytes.isEmpty()) return 0
+        val chunkLimit = ProtocolConst.CLIPBOARD_IMAGE_CHUNK_SIZE
+        val totalChunks = ((imageBytes.size + chunkLimit - 1) / chunkLimit).coerceAtLeast(1)
+        if (totalChunks > 256) return 0
+        val imageId = nextFileId.getAndIncrement()
+        fileTxExecutor.execute {
+            var offset = 0
+            for (chunkIdx in 0 until totalChunks) {
+                val end = minOf(offset + chunkLimit, imageBytes.size)
+                val count = end - offset
+                val packet = BinaryCodec.encodeClipboardImage(
+                    imageId = imageId,
+                    chunkIndex = chunkIdx,
+                    totalChunks = totalChunks,
+                    format = format,
+                    autoPaste = autoPaste,
+                    data = imageBytes,
+                    offset = offset,
+                    count = count
+                )
+                if (!sendReliableTcpSync(MessageType.CLIPBOARD_IMAGE, packet)) {
+                    break
+                }
+                offset = end
+            }
+        }
+        return totalChunks
+    }
+
+    suspend fun sendClipboardFromDevice(autoPaste: Boolean = true): ClipboardSendResult {
+        if (!_state.value.connected) {
+            return ClipboardSendResult.Error("Not connected to PC")
+        }
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            ?: return ClipboardSendResult.Error("Clipboard unavailable")
+        val clip = runCatching { cm.primaryClip }.getOrNull()
+            ?: return ClipboardSendResult.Empty
+        if (clip.itemCount <= 0) return ClipboardSendResult.Empty
+        val item = clip.getItemAt(0)
+        val uri = item.uri
+        val mime = runCatching { uri?.let { context.contentResolver.getType(it) } }.getOrNull() ?: ""
+        val hasImageDesc = clip.description?.let { desc ->
+            desc.hasMimeType("image/*") || (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
+        } == true
+
+        if (uri != null && (mime.startsWith("image/") || hasImageDesc)) {
+            val encoded = encodeClipboardImageUri(uri)
+            if (encoded != null) {
+                val (bytes, format) = encoded
+                val chunks = sendClipboardImage(bytes, format, autoPaste)
+                return if (chunks > 0) {
+                    ClipboardSendResult.ImageSent(bytes.size, chunks)
+                } else {
+                    ClipboardSendResult.Error("Image too large or disconnected")
+                }
+            }
+        }
+
+        val text = runCatching { item.coerceToText(context)?.toString() }.getOrNull().orEmpty()
+        if (text.isNotEmpty()) {
+            val ok = sendTextConfirmed(0, text, timeoutMs = 3000L)
+            return if (ok) {
+                ClipboardSendResult.TextSent(text.length)
+            } else {
+                ClipboardSendResult.Error("Text send unconfirmed")
+            }
+        }
+        return ClipboardSendResult.Empty
+    }
+
+    private fun encodeClipboardImageUri(uri: Uri): Pair<ByteArray, Byte>? {
+        val resolver = context.contentResolver
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sampleSize = 1
+            while (maxDim / sampleSize > 1920) {
+                sampleSize *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val bmp = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, decodeOpts) }
+                ?: return@runCatching null
+            try {
+                val pngOut = ByteArrayOutputStream()
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, pngOut)
+                val pngBytes = pngOut.toByteArray()
+                if (pngBytes.size <= 240 * 1024) {
+                    pngBytes to 0.toByte()
+                } else {
+                    val jpgOut = ByteArrayOutputStream()
+                    bmp.compress(Bitmap.CompressFormat.JPEG, 88, jpgOut)
+                    jpgOut.toByteArray() to 1.toByte()
+                }
+            } finally {
+                bmp.recycle()
+            }
+        }.getOrNull()
     }
 
     fun sendFilesToPc(uris: List<Uri>) {
@@ -1522,7 +1736,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
                 } catch (_: Exception) {
                 }
             }
-        }, "LinklyUdpRecv").start()
+        }, "LinklyUdpRecv").apply { isDaemon = true }.start()
     }
 
     private fun startTcpReceiveThread(input: DataInputStream, epoch: Long) {
@@ -1543,7 +1757,7 @@ class LinklyTransportManager private constructor(private val context: Context) {
                     break
                 }
             }
-        }, "LinklyTcpRecv").start()
+        }, "LinklyTcpRecv").apply { isDaemon = true }.start()
     }
 
     private fun handleIncomingWire(wire: ByteArray) {
@@ -1581,6 +1795,20 @@ class LinklyTransportManager private constructor(private val context: Context) {
             MessageType.TEXT -> {
                 val msg = BinaryCodec.decodeText(opened.plaintext) ?: return
                 _state.value = _state.value.copy(lastRemoteText = msg.utf8Text)
+                sendReliableTcp(MessageType.TEXT_ACK, BinaryCodec.encodeTextAck(opened.header.seq, 0))
+            }
+            MessageType.CLIPBOARD_TEXT -> {
+                val clipText = BinaryCodec.decodeClipboardText(opened.plaintext) ?: return
+                Handler(Looper.getMainLooper()).post {
+                    runCatching {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText("Linkly", clipText))
+                    }
+                }
+                _state.value = _state.value.copy(
+                    lastRemoteText = clipText,
+                    lastRemoteClipboard = clipText
+                )
                 sendReliableTcp(MessageType.TEXT_ACK, BinaryCodec.encodeTextAck(opened.header.seq, 0))
             }
             MessageType.FILE_META -> handleIncomingFileMeta(opened.plaintext)
@@ -1659,6 +1887,16 @@ class LinklyTransportManager private constructor(private val context: Context) {
 
     fun disconnect() {
         disconnectByUser()
+    }
+
+    fun releaseResources() {
+        unregisterNetworkCallback()
+        disconnectByUser()
+        runCatching { ioExecutor.shutdownNow() }
+        runCatching { scheduler.shutdownNow() }
+        runCatching { penTcpExecutor.shutdownNow() }
+        runCatching { mediaExecutor.shutdownNow() }
+        runCatching { fileTxExecutor.shutdownNow() }
     }
 
     private class CancellationTransferException : RuntimeException()

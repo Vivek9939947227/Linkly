@@ -126,8 +126,7 @@ class LinklyConnectionService : Service() {
         }
 
         val text = when (state.phase) {
-            ConnectionPhase.CONNECTED ->
-                "RTT %.1fms · Heartbeat active (3s)".format(state.latency.rttMs)
+            ConnectionPhase.CONNECTED -> "Active connection · Tap to open"
             ConnectionPhase.RECONNECTING -> state.statusLabel
             else -> state.statusLabel
         }
