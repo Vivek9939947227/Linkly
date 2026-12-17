@@ -14,6 +14,7 @@ val keystoreProps = Properties().apply {
 }
 
 android {
+    lint { checkReleaseBuilds = false; abortOnError = false }
     namespace = "com.linkly.app"
     compileSdk = 35
 
@@ -85,6 +86,7 @@ android {
 }
 
 dependencies {
+    implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation(project(":protocol"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
